@@ -1,7 +1,7 @@
 {
   "name": "goals-app",
   "private": true,
-  "version": "6.0.0",
+  "version": "7.0.0",
   "type": "module",
   "description": "سجل أهدافي — إدارة مشاريع ومهام للفريق (PWA + Firebase)",
   "scripts": {

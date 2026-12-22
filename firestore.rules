@@ -1,93 +1,118 @@
-// قواعد Firestore المقترحة لمشروع to-do-aeb49
+// قواعد Firestore لمشروع to-do-aeb49
 // Firebase Console → Firestore Database → Rules → Publish
+// انشر الموقع الجديد أولاً ثم القواعد: قاعدة قراءة المهام تعتمد على إن الصفحة بتطلب مهام كل مشروع لوحده (attachMember في js/data.js).
 
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // رقم المستند يختاره من يكتبه، وعلامات HTML مسموحة فيه افتراضياً
+    function idOk(id) { return id.matches('^[A-Za-z0-9_-]{1,450}$'); }
     function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
     function isAdmin() {
       return signedIn() && get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.role == 'admin';
     }
+    function goal(id) { return get(/databases/$(database)/documents/goals/$(id)).data; }
+    function inGoal(g) { return g.createdBy == me() || me() in g.get('assignedUserIds', []); }
     function canSeeGoal(g) {
-      return isAdmin()
-        || g.visibility == 'public' && !(request.auth.uid in (g.blockedUserIds != null ? g.blockedUserIds : []))
-        || request.auth.uid in g.assignedUserIds
-        || g.createdBy == request.auth.uid;
+      return inGoal(g) || (g.get('visibility', 'private') == 'public' && !(me() in g.get('blockedUserIds', []))) || isAdmin();
     }
+    function onTask(t) { return t.createdBy == me() || t.get('assignedToUid', null) == me() || me() in t.get('assignedUserIds', []); }
+    function canSeeTask(t) { return onTask(t) || isAdmin() || canSeeGoal(goal(t.goalId)); }
+    function canEditTask(t) { return onTask(t) || isAdmin() || goal(t.goalId).createdBy == me(); }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
 
     match /userProfiles/{uid} {
       allow read: if signedIn();
-      // المستخدم ينشئ بروفايله كـ user فقط ولا يغيّر دوره؛ المشرف يغيّر الأدوار
-      allow create: if signedIn() && request.auth.uid == uid && request.resource.data.role == 'user';
-      allow update: if signedIn() && (
-        (request.auth.uid == uid && request.resource.data.role == resource.data.role) || isAdmin()
-      );
+      // المستخدم ينشئ بروفايله كـ user وبريده الحقيقي، ولا يغيّر دوره ولا سعر ساعته؛ المشرف يغيّرهم
+      allow create: if signedIn() && me() == uid && request.resource.data.role == 'user'
+        && request.resource.data.get('email', '') in ['', request.auth.token.get('email', '')];
+      allow update: if signedIn() && (isAdmin() || (me() == uid && !changed().hasAny(['role', 'hourlyRate', 'email'])));
       allow delete: if isAdmin();
     }
 
     match /goals/{goalId} {
-      allow read: if signedIn() && canSeeGoal(resource.data);
-      allow create: if signedIn() && request.resource.data.createdBy == request.auth.uid;
-      allow update: if signedIn() && (isAdmin() || resource.data.createdBy == request.auth.uid
-        || (request.auth.uid in resource.data.assignedUserIds
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['progress', 'updatedAt'])));
-      allow delete: if signedIn() && (isAdmin() || resource.data.createdBy == request.auth.uid);
+      allow get: if signedIn() && canSeeGoal(resource.data);
+      // الاستعلام على المشاريع العامة لا يقدر يستثني المحجوبين (حد من Firestore)؛ الصفحة بتخفيها ومهامها ممنوعة عليهم
+      allow list: if signedIn() && (inGoal(resource.data) || resource.data.visibility == 'public' || isAdmin());
+      allow create: if signedIn() && idOk(goalId) && request.resource.data.createdBy == me();
+      allow update: if signedIn() && (isAdmin()
+        || (resource.data.createdBy == me() && request.resource.data.createdBy == resource.data.createdBy)
+        || (inGoal(resource.data) && changed().hasOnly(['progress', 'updatedAt'])));
+      allow delete: if signedIn() && (resource.data.createdBy == me() || isAdmin());
 
-      match /activity/{a} { allow read: if signedIn(); allow create: if signedIn(); }
+      match /activity/{a} { allow read: if isAdmin(); allow create: if signedIn() && request.resource.data.actorUid == me(); }
     }
 
     match /tasks/{taskId} {
-      // القراءة لأي مستخدم مسجّل: التطبيق يستعلم المجموعة كاملة (onSnapshot) ولا يمكن لقواعد تعتمد على get() السماح باستعلام مجموعة
-      allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.createdBy == request.auth.uid
-        && canSeeGoal(get(/databases/$(database)/documents/goals/$(request.resource.data.goalId)).data);
-      allow update, delete: if signedIn() && (isAdmin()
-        || resource.data.createdBy == request.auth.uid
-        || resource.data.assignedToUid == request.auth.uid
-        || get(/databases/$(database)/documents/goals/$(resource.data.goalId)).data.createdBy == request.auth.uid);
+      allow read: if signedIn() && canSeeTask(resource.data);
+      allow create: if signedIn() && idOk(taskId) && request.resource.data.createdBy == me() && canSeeGoal(goal(request.resource.data.goalId));
+      // لا يُغيَّر منشئ المهمة، ولا تُنقل إلى مشروع لا يراه من ينقلها
+      allow update: if signedIn() && canEditTask(resource.data) && request.resource.data.createdBy == resource.data.createdBy
+        && (request.resource.data.goalId == resource.data.goalId || canSeeGoal(goal(request.resource.data.goalId)));
+      allow delete: if signedIn() && canEditTask(resource.data);
 
-      match /activity/{a} { allow read: if signedIn(); allow create: if signedIn(); }
+      // المحادثة: يقرأها ويكتب فيها من يرى المهمة، وباسمه فقط
+      match /messages/{m} {
+        allow read: if signedIn() && canSeeTask(get(/databases/$(database)/documents/tasks/$(taskId)).data);
+        allow create: if signedIn() && idOk(m) && request.resource.data.uid == me() && request.resource.data.text is string && request.resource.data.text.size() <= 2000
+          && canSeeTask(get(/databases/$(database)/documents/tasks/$(taskId)).data);
+      }
+      match /activity/{a} { allow read: if isAdmin(); allow create: if signedIn() && request.resource.data.actorUid == me(); }
     }
 
     match /activity/{id} {
-      allow read: if signedIn() && (isAdmin() || resource.data.actorUid == request.auth.uid);
-      allow create: if signedIn() && request.resource.data.actorUid == request.auth.uid;
+      allow read: if signedIn() && (resource.data.actorUid == me() || isAdmin());
+      allow create: if signedIn() && request.resource.data.actorUid == me();
     }
 
+    // بريد Trigger Email: لازم المستلم يكون مستخدم مسجّل فعلاً (toUid) — من غير الشرط ده أي حساب يقدر يبعت لأي عنوان في العالم باسمك
     match /mail/{id} {
-      allow create: if signedIn();
-      allow read, update, delete: if false;
+      allow create: if signedIn() && request.resource.data.by == me()
+        && request.resource.data.keys().hasOnly(['to', 'by', 'toUid', 'message'])
+        && request.resource.data.message.keys().hasOnly(['subject', 'html'])
+        && request.resource.data.message.subject.size() <= 300 && request.resource.data.message.html.size() <= 60000
+        && get(/databases/$(database)/documents/userProfiles/$(request.resource.data.toUid)).data.email == request.resource.data.to;
     }
 
-    // إشعارات السيرفر: كل مستخدم يقرأ إشعاراته ويعلّمها كمقروءة؛ أي مستخدم مسجّل ينشئ إشعاراً لغيره
+    // إشعارات: كل مستخدم يقرأ إشعاراته ويعلّمها كمقروءة؛ والمرسل لازم يكتب باسمه
     match /notifications/{id} {
-      allow read: if signedIn() && resource.data.to == request.auth.uid;
-      allow create: if signedIn() && request.resource.data.by == request.auth.uid;
-      allow update, delete: if signedIn() && resource.data.to == request.auth.uid;
+      allow read: if signedIn() && resource.data.to == me();
+      allow create: if signedIn() && idOk(id) && request.resource.data.by == me() && request.resource.data.to is string
+        && request.resource.data.type in ['assigned', 'mention', 'comment', 'done', 'stage'] && request.resource.data.title.size() <= 200 && request.resource.data.body.size() <= 300;
+      allow update: if signedIn() && resource.data.to == me() && changed().hasOnly(['read']);
+      allow delete: if signedIn() && resource.data.to == me();
     }
-    // الحضور المباشر: مستند لكل مستخدم
+    // رموز أجهزة الإشعارات: لصاحبها والسيرفر فقط (كانت في البروفايل اللي يقراه الكل)
+    match /pushTokens/{uid} {
+      allow read, write: if signedIn() && me() == uid;
+    }
     match /presence/{uid} {
       allow read: if signedIn();
-      allow write: if signedIn() && request.auth.uid == uid;
+      allow write: if signedIn() && me() == uid;
     }
-    // قوالب المهام المشتركة
     match /taskTemplates/{id} {
       allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.createdBy == request.auth.uid;
-      allow update, delete: if signedIn() && (isAdmin() || resource.data.createdBy == request.auth.uid);
+      allow create: if signedIn() && idOk(id) && request.resource.data.createdBy == me();
+      allow update: if signedIn() && request.resource.data.createdBy == resource.data.createdBy && (resource.data.createdBy == me() || isAdmin());
+      allow delete: if signedIn() && (resource.data.createdBy == me() || isAdmin());
     }
-    // أخطاء واجهة المستخدمين: أي مستخدم مسجّل يبلّغ، المشرف يقرأ
     match /clientErrors/{id} {
-      allow create: if signedIn();
+      allow create: if signedIn() && idOk(id) && request.resource.data.message.size() <= 300 && request.resource.data.get('stack', '').size() <= 1200
+        && request.resource.data.keys().hasOnly(['message', 'source', 'stack', 'at', 'page', 'ua', 'version', 'uid', 'online', 'createdAt']) && request.resource.data.get('uid', null) == me();
       allow read, delete: if isAdmin();
-      allow update: if false;
     }
-    // لقطات المشاركة للقراءة فقط: قراءة عامة بالرابط، إنشاء/تعديل/حذف لصاحبها
+
+    // لقطات المشاركة: get بالرابط فقط. كانت read مفتوحة، وده كان بيسمح لأي حد يسرد كل المشاريع المشاركة من غير رابط.
     match /shares/{token} {
-      allow read: if true;
-      allow create: if signedIn() && request.resource.data.createdBy == request.auth.uid;
-      allow update, delete: if signedIn() && (isAdmin() || resource.data.createdBy == request.auth.uid);
+      allow get: if resource == null || resource.data.get('expiresAt', null) == null || resource.data.expiresAt > request.time.toMillis();
+      allow list: if signedIn() && resource.data.createdBy == me();
+      allow create: if signedIn() && idOk(token) && request.resource.data.createdBy == me() && token.size() >= 16
+        && (goal(request.resource.data.goalId).createdBy == me() || isAdmin());
+      allow update: if signedIn() && request.resource.data.goalId == resource.data.goalId
+        && (isAdmin() || (resource.data.createdBy == me() && request.resource.data.createdBy == me()));
+      allow delete: if signedIn() && (resource.data.createdBy == me() || isAdmin());
     }
 
     match /{document=**} { allow read, write: if false; }
