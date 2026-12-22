@@ -3,7 +3,7 @@ import { state, notify, goalTasks, goalProgress, goalStatus, visibleGoals, taskB
 import { api, isDemo, resetDemo } from '../data.js';
 import { esc, fmtDate, fmtDateTime, relativeDue, daysFromToday, isoDate, addDays, toMillis, PRIORITIES, CATEGORIES, GOAL_COLORS, QUOTES, groupBy } from '../utils.js';
 import { toast, openModal, closeModal, confirmDialog, promptDialog, celebrate, setBusy, copyText } from '../ui.js';
-import { ensureSortable, ensureChart } from '../lib.js';
+import { ensureSortable } from '../lib.js';
 import { bulk, toggleBulk, bulkCheckbox, bindBulk, snoozeMenu, deleteTaskWithUndo, deleteGoalWithUndo } from '../bulk.js';
 import { exportJSON, importJSON, exportICS, exportProject, duplicateProject } from '../backup.js';
 import { openFocus, sessionsToday } from '../focus.js';
@@ -16,10 +16,13 @@ import { previewDigest } from '../digest.js';
 import { stageAutomationPatch, wipStatus } from '../model.js';
 import { applyLang } from '../i18n.js';
 import { projectStages, taskStage, stagePatch, completionPatch, subtaskProgress, blockers, checklistProgress, cloneFromTemplate, DEFAULT_STAGES, DEFAULT_PERSONAL_STAGES, myActivities, activityState, ACTIVITY_TYPES, hoursSpent } from '../model.js';
-import { openTask, spawnRecurrence } from '../task-panel.js';
+import { openTask } from '../task-panel.js';
 import { renderKanban } from '../kanban.js';
 import { renderGantt } from '../gantt.js';
 import { kanbanCard } from '../project-page.js';
+import { setTaskDone } from '../complete.js';
+import { parseQuick } from '../quick.js';
+export { parseQuick };
 export const $ = (id) => document.getElementById(id);
 export const BUCKETS = { overdue: 'متأخرة', today: 'اليوم', week: 'هذا الأسبوع', later: 'لاحقاً', noDate: 'بدون موعد', done: 'منجزة' };
 export const STATUS = { active: ['نشط', 'st-active'], late: ['متأخر', 'st-late'], done: ['مكتمل', 'st-done'], archived: ['مؤرشف', 'st-archived'] };
@@ -64,7 +67,7 @@ export function heatmapHtml() {
   return `<div class="heatmap">${cells}</div><div class="heat-legend">أقل <i style="background:var(--surface-3)"></i><i style="background:color-mix(in srgb, var(--success) 35%, var(--surface-3))"></i><i style="background:color-mix(in srgb, var(--success) 60%, var(--surface-3))"></i><i style="background:var(--success)"></i> أكثر</div>`;
 }
 export function weekStripHtml(openTasks) {
-  return `<div class="week-strip">${Array.from({ length: 7 }, (_, i) => { const d = addDays(new Date(), i); const iso = isoDate(d); const n = openTasks.filter(t => t.dueDate === iso).length; return `<button class="week-day ${i === 0 ? 'today' : ''} ${n >= 4 ? 'busy' : ''}" data-day="${iso}"><span class="wd-name">${i === 0 ? 'اليوم' : i === 1 ? 'غداً' : d.toLocaleDateString('ar-EG', { weekday: 'short' })}</span><span class="wd-num">${d.getDate()}</span><span class="wd-count">${n ? `${n} مهمة` : '—'}</span></button>`; }).join('')}</div>`;
+  return `<div class="week-strip">${Array.from({ length: 7 }, (_, i) => { const d = addDays(new Date(), i); const iso = isoDate(d); const n = openTasks.filter(t => t.dueDate === iso).length; return `<button class="week-day ${i === 0 ? 'today' : ''} ${n >= 4 ? 'busy' : ''}" data-day="${iso}"><span class="wd-name">${i === 0 ? 'اليوم' : i === 1 ? 'غداً' : d.toLocaleDateString('ar-EG-u-nu-latn', { weekday: 'short' })}</span><span class="wd-num">${d.getDate()}</span><span class="wd-count">${n ? `${n} مهمة` : '—'}</span></button>`; }).join('')}</div>`;
 }
 /** عبء العمل الذكي: ساعات الأسبوع القادم مقابل طاقة كل عضو + اقتراح إعادة توزيع */
 export function workloadHtml() {
@@ -95,17 +98,6 @@ export function stageMovePatch(t, g, s) {
   return p;
 }
 
-/** "اسم المهمة غداً !عالي" → { name, dueDate, priority } */
-export function parseQuick(raw) {
-  let name = raw, dueDate = null, priority = 'medium';
-  const pr = name.match(/!(عالي|عالية|مهم|high|متوسط|medium|منخفض|low)/i);
-  if (pr) { const v = pr[1].toLowerCase(); priority = /عالي|مهم|high/.test(v) ? 'high' : /منخفض|low/.test(v) ? 'low' : 'medium'; name = name.replace(pr[0], ''); }
-  const map = [[/\bاليوم\b|\btoday\b/i, 0], [/\bغدا?ً?\b|\bبكرة\b|\btomorrow\b/i, 1], [/\bبعد غد\b/i, 2], [/\bالأسبوع الجاي\b|\bnext week\b/i, 7]];
-  for (const [re, n] of map) if (re.test(name)) { dueDate = isoDate(addDays(new Date(), n)); name = name.replace(re, ''); break; }
-  const dm = name.match(/(\d{4}-\d{2}-\d{2})/); if (dm) { dueDate = dm[1]; name = name.replace(dm[0], ''); }
-  return { name: name.replace(/\s+/g, ' ').trim(), dueDate, priority };
-}
-
 /** كانبان كل المشاريع: الأعمدة باسم المرحلة (مجمّعة عبر المشاريع) */
 
 export function renderTaskGroups(list, group) {
@@ -126,7 +118,7 @@ export function taskList(items, { compact = false, sortable = false } = {}) {
 export function taskRow(t, compact) {
   const g = goalById(t.goalId);
   const b = taskBucket(t);
-  const due = t.dueDate ? `<span class="due ${b === 'overdue' ? 'c-danger' : b === 'today' ? 'c-warn' : ''}"><svg class="ic"><use href="#i-cal"/></svg>${relativeDue(t.dueDate)}</span>` : '';
+  const due = t.dueDate ? `<span class="due ${b === 'overdue' ? 'c-danger' : b === 'today' ? 'c-warn' : ''}"><svg class="ic"><use href="#i-cal"/></svg>${relativeDue(t.dueDate)}${t.remindAt && !t.completed ? ' ' + t.remindAt : ''}</span>` : '';
   const stg = g ? taskStage(t, g) : null; const sp = subtaskProgress(state.tasks, t.id); const cl = checklistProgress(t); const blk = blockers(t, state.tasks);
   const tags = g && g.tags ? g.tags.filter(x => (t.tags || []).includes(x.id)) : [];
   return `<div class="task ${t.completed ? 'done' : ''} ${PRIORITIES[t.priority || 'medium'].cls}" data-task="${t.id}">
@@ -152,15 +144,12 @@ export function bindTaskList(root) {
       const done = e.target.checked;
       row.classList.toggle('done', done);
       try {
-        const gx = goalById(t.goalId);
-        const p = completionPatch(gx, done); if (done) p.completedAt = isDemo() ? Date.now() : window.firebase.firestore.FieldValue.serverTimestamp();
-        await api.updateTask(id, p);
-        if (done && t.recurrence && t.recurrence.freq) spawnRecurrence(t);
+        const undo = await setTaskDone(t, done);
         if (done) {
           const g = goalById(t.goalId);
           const remaining = goalTasks(t.goalId).filter(x => !x.completed && x.id !== id).length;
           if (g && remaining === 0 && goalTasks(t.goalId).length > 1) celebrate('اكتمل الهدف!', `أنجزت كل مهام «${g.name}». استمر!`);
-          else toast(['أحسنت! 👏', 'خطوة للأمام 🚀', 'إنجاز جديد ✅', 'استمر هكذا 🔥'][Math.floor(Math.random() * 4)], { type: 'ok', action: 'تراجع', onAction: () => api.toggleTask(id, false) });
+          else toast(['أحسنت! 👏', 'خطوة للأمام 🚀', 'إنجاز جديد ✅', 'استمر هكذا 🔥'][Math.floor(Math.random() * 4)], { type: 'ok', action: 'تراجع', onAction: () => undo().catch(() => toast('تعذّر التراجع', { type: 'err' })) });
         }
       } catch (err) { console.error(err); toast('تعذّر الحفظ', { type: 'err' }); e.target.checked = !done; }
     };
@@ -181,6 +170,7 @@ export function bindTaskList(root) {
 export function exportCSV() {
   const rows = [['الهدف', 'المهمة', 'الموعد', 'الحالة', 'الأولوية', 'المكلّف', 'أُنشئت', 'أُنجزت']];
   for (const t of sortTasks(state.tasks)) rows.push([goalById(t.goalId)?.name || '', t.name, t.dueDate || '', t.completed ? 'منجزة' : 'مفتوحة', PRIORITIES[t.priority || 'medium'].label, userLabel(t.assignedToUid), fmtDateTime(t.createdAt), t.completedAt ? fmtDateTime(t.completedAt) : '']);
-  const csv = '﻿' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  const cell = (v) => { const x = String(v ?? ''); return `"${(/^[=+\-@\t\r]/.test(x) ? "'" + x : x).replace(/"/g, '""')}"`; }; // الفاصلة ' تمنع إكسل من تنفيذ نص يبدأ بـ = كمعادلة
+  const csv = '\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = `goals-${isoDate()}.csv`; a.click();
 }

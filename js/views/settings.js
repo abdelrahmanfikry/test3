@@ -3,7 +3,7 @@ import { state, notify, goalTasks, goalProgress, goalStatus, visibleGoals, taskB
 import { api, isDemo, resetDemo } from '../data.js';
 import { esc, fmtDate, fmtDateTime, relativeDue, daysFromToday, isoDate, addDays, toMillis, PRIORITIES, CATEGORIES, GOAL_COLORS, QUOTES, groupBy } from '../utils.js';
 import { toast, openModal, closeModal, confirmDialog, promptDialog, celebrate, setBusy, copyText } from '../ui.js';
-import { ensureSortable, ensureChart } from '../lib.js';
+import { ensureSortable } from '../lib.js';
 import { bulk, toggleBulk, bulkCheckbox, bindBulk, snoozeMenu, deleteTaskWithUndo, deleteGoalWithUndo } from '../bulk.js';
 import { exportJSON, importJSON, exportICS, exportProject, duplicateProject } from '../backup.js';
 import { openFocus, sessionsToday } from '../focus.js';
@@ -13,11 +13,13 @@ import { voiceButton, tasksFromPhoto } from '../capture.js';
 import { hasAI, aiKey, setAiKey, AI_MODEL } from '../ai.js';
 import { enablePush, pushEnabled } from '../notify.js';
 import { previewDigest } from '../digest.js';
+import { extrasSettingsHtml, bindExtrasSettings } from '../extras.js';
 import { stageAutomationPatch, wipStatus } from '../model.js';
 import { applyLang } from '../i18n.js';
+import { lookOf } from '../store.js';
 import { recentErrors, clearErrors, errorsPanelHtml } from '../monitor.js';
 import { projectStages, taskStage, stagePatch, completionPatch, subtaskProgress, blockers, checklistProgress, cloneFromTemplate, DEFAULT_STAGES, DEFAULT_PERSONAL_STAGES, myActivities, activityState, ACTIVITY_TYPES, hoursSpent } from '../model.js';
-import { openTask, spawnRecurrence } from '../task-panel.js';
+import { openTask } from '../task-panel.js';
 import { renderKanban } from '../kanban.js';
 import { renderGantt } from '../gantt.js';
 import { kanbanCard } from '../project-page.js';
@@ -34,7 +36,7 @@ export function renderSettings(el) {
           <div class="btn-row"><button class="btn btn-primary btn-sm" id="setNameSave">حفظ</button>${!isDemo() ? `<button class="btn btn-sm" id="setReset">إرسال رابط تغيير كلمة المرور</button>` : ''}</div>
         </div>
         <div class="panel"><h2>التفضيلات</h2>
-          <label class="field"><span>الشكل العام</span><select id="setSkin"><option value="odoo" ${(p.skin || 'odoo') === 'odoo' ? 'selected' : ''}>على طريقة Odoo (شريط علوي، لوحة تحكم، نموذج ورقة)</option><option value="classic" ${p.skin === 'classic' ? 'selected' : ''}>كلاسيكي (قائمة جانبية وبطاقات)</option></select></label>
+          <label class="field"><span>الشكل العام</span><select id="setSkin"><option value="daftar" ${lookOf(p) === 'daftar' ? 'selected' : ''}>كراسة (ورق مسطّر، قلم أزرق، هامش أحمر)</option><option value="odoo" ${lookOf(p) === 'odoo' ? 'selected' : ''}>على طريقة Odoo (شريط علوي، لوحة تحكم، نموذج ورقة)</option><option value="classic" ${lookOf(p) === 'classic' ? 'selected' : ''}>كلاسيكي (قائمة جانبية وبطاقات)</option></select></label>
           <label class="field"><span>المظهر</span><select id="setTheme"><option value="auto" ${p.theme === 'auto' ? 'selected' : ''}>تلقائي (حسب الجهاز)</option><option value="light" ${p.theme === 'light' ? 'selected' : ''}>فاتح</option><option value="dark" ${p.theme === 'dark' ? 'selected' : ''}>داكن</option></select></label>
           <label class="field"><span>اللون الرئيسي</span><div class="swatches accent" id="setAccent">${[['blue', '#2563eb'], ['green', '#16a34a'], ['purple', '#7c3aed'], ['orange', '#ea580c'], ['pink', '#db2777'], ['teal', '#0d9488']].map(([k, c]) => `<button type="button" class="swatch ${(p.accent || 'blue') === k ? 'sel' : ''}" data-accent="${k}" style="background:${c}" aria-label="${k}"></button>`).join('')}</div></label>
           <div class="grid-f">
@@ -45,6 +47,7 @@ export function renderSettings(el) {
             <label class="field"><span>الصفحة الافتتاحية</span><select id="setHome">${[['dashboard', 'لوحة التحكم'], ['tasks', 'المهام'], ['goals', 'المشاريع'], ['calendar', 'التقويم']].map(([k, v]) => `<option value="${k}" ${(p.home || 'dashboard') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
             <label class="field"><span>جلسة التركيز / الاستراحة (دقائق)</span><div class="grid-f"><input type="number" id="setFocus" min="5" max="120" value="${p.focusMin || 25}"><input type="number" id="setBreak" min="1" max="60" value="${p.breakMin || 5}"></div></label>
           </div>
+          <label class="field"><span>ساعات شغلك المتاحة في اليوم (لصفحة اليوم)</span><input type="number" id="setDayHours" min="1" max="16" step="0.5" value="${p.dayHours || 6}"></label>
           <label class="field"><span>اللغة / Language</span><select id="setLang"><option value="ar" ${p.lang !== 'en' ? 'selected' : ''}>العربية</option><option value="en" ${p.lang === 'en' ? 'selected' : ''}>English (القوائم والعناوين الرئيسية)</option></select></label>
           <label class="switch"><input type="checkbox" id="setNotify" ${p.notify ? 'checked' : ''}><span>تنبيهات المتصفح للمهام المستحقة اليوم والمتأخرة</span></label>
           <label class="switch"><input type="checkbox" id="setCompact" ${p.compact ? 'checked' : ''}><span>عرض مكثّف (صفوف أقصر)</span></label>
@@ -55,6 +58,7 @@ export function renderSettings(el) {
           <label class="switch" style="margin-top:.6rem"><input type="checkbox" id="setDigest" ${p.weeklyDigest ? 'checked' : ''}><span>ملخص أسبوعي بالبريد (يُرسل تلقائياً مرة كل أسبوع عند فتح التطبيق)</span></label>
           <div class="btn-row"><button class="btn btn-sm" id="setDigestPreview"><svg class="ic"><use href="#i-send"/></svg> معاينة الملخص وإرساله الآن</button></div>
         </div>
+        ${extrasSettingsHtml()}
         <div class="panel"><h2>المساعد الذكي (Claude)</h2>
           <p class="hint">أضف مفتاح Claude API ليجيب المساعد عن أي سؤال حول بياناتك ويُنشئ مهامًا من نص حر أو من صورة. يُحفظ المفتاح على هذا الجهاز فقط ولا يُرسل إلى أي مكان سوى Anthropic. النموذج: <code>${AI_MODEL}</code>.</p>
           <div class="search"><input type="password" id="setAiKey" placeholder="sk-ant-…" value="${esc(aiKey())}" autocomplete="off"></div>
@@ -78,13 +82,14 @@ export function renderSettings(el) {
           ${isDemo() ? `<p class="warn">أنت في الوضع التجريبي: البيانات على هذا الجهاز فقط. سجّل الخروج للعودة لشاشة الدخول.</p>` : ''}</div>
         ${templatesHtml()}
         ${errorsPanelHtml(recentErrors())}
-        <div class="panel"><h2>عن التطبيق</h2><p class="muted">سجل أهدافي — الإصدار 5.0. مشاريع على طريقة Odoo، مهام، فريق، تقويم، تقارير، إشعارات عبر الأجهزة، حضور مباشر، مشاركة برابط، مساعد ذكي، وضع تركيز، وسلة محذوفات. يعمل بدون إنترنت ويُثبَّت كتطبيق.</p>
+        <div class="panel"><h2>عن التطبيق</h2><p class="muted">سجل أهدافي — الإصدار 7. مشاريع على طريقة Odoo، مهام، فريق، تقويم، تقارير، إشعارات عبر الأجهزة، حضور مباشر، مشاركة برابط، مساعد ذكي، وضع تركيز، وسلة محذوفات. يعمل بدون إنترنت ويُثبَّت كتطبيق.</p>
           <div class="btn-row"><button class="btn btn-sm" id="setWhatsNew">ما الجديد</button><button class="btn btn-sm" id="setUpdate"><svg class="ic"><use href="#i-history"/></svg> تحديث التطبيق</button><button class="btn btn-danger btn-sm" id="setSignOut"><svg class="ic"><use href="#i-logout"/></svg> تسجيل الخروج</button></div></div>
       </div>
     </div>`;
   $('setAccent').querySelectorAll('[data-accent]').forEach(b => { b.onclick = () => { setPref('accent', b.dataset.accent); $('setAccent').querySelectorAll('.swatch').forEach(x => x.classList.toggle('sel', x === b)); }; });
   $('setFont').onchange = (e) => setPref('fontSize', e.target.value);
   $('setWeek').onchange = (e) => setPref('weekStart', Number(e.target.value));
+  $('setDayHours').onchange = (e) => setPref('dayHours', Math.max(1, Math.min(16, Number(e.target.value) || 6)));
   $('setHome').onchange = (e) => setPref('home', e.target.value);
   $('setFocus').onchange = (e) => setPref('focusMin', Math.max(5, Math.min(120, Number(e.target.value) || 25)));
   $('setBreak').onchange = (e) => setPref('breakMin', Math.max(1, Math.min(60, Number(e.target.value) || 5)));
@@ -93,6 +98,7 @@ export function renderSettings(el) {
   $('setPush').onclick = async () => { if (await enablePush()) renderSettings(el); };
   $('setDigest').onchange = (e) => setPref('weeklyDigest', e.target.checked);
   $('setDigestPreview').onclick = previewDigest;
+  bindExtrasSettings();
   $('setAiSave').onclick = () => { setAiKey($('setAiKey').value.trim()); toast(hasAI() ? 'تم حفظ المفتاح — المساعد الذكي مفعّل' : 'أُزيل المفتاح', { type: 'ok' }); renderSettings(el); };
   const ac = $('setAiClear'); if (ac) ac.onclick = () => { setAiKey(''); renderSettings(el); };
   const ab = $('setAutoBackup'); if (ab) { ab.onchange = (e) => { setPref('autoBackup', e.target.checked); if (e.target.checked) import('./backup.js').then(m => m.autoBackup(true)); }; api.listBackups().then(list => { const el2 = $('backupList'); if (el2 && list.length) el2.innerHTML = `آخر النسخ: ${list.slice(-5).reverse().map(b => `<a href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.name)}</a>`).join(' · ')}`; }).catch(() => {}); }
@@ -100,11 +106,11 @@ export function renderSettings(el) {
   const ec = $('errClear'); if (ec) ec.onclick = () => { clearErrors(); renderSettings(el); };
   $('setIcs').onclick = () => exportICS(state.tasks, 'goals');
   $('setWhatsNew').onclick = () => openModal('whatsNewModal');
-  $('setUpdate').onclick = async () => { try { if ('serviceWorker' in navigator) { const regs = await navigator.serviceWorker.getRegistrations(); for (const r of regs) await r.unregister(); } if (window.caches) { const keys = await caches.keys(); for (const k of keys) await caches.delete(k); } } catch { /* ignore */ } toast('جارٍ إعادة التحميل بأحدث إصدار…'); setTimeout(() => location.reload(), 600); };
+  $('setUpdate').onclick = async () => { try { if ('serviceWorker' in navigator) { /* الموقع ده بس: الدومين (github.io) مشترك مع مواقعي التانية، فممنوع نلغي الـ service worker أو الكاش بتاعهم */ const reg = await navigator.serviceWorker.getRegistration(); if (reg && reg.scope === new URL('./', location.href).href) await reg.unregister(); } if (window.caches) { const keys = (await caches.keys()).filter(k => k.startsWith('goals-v')); for (const k of keys) await caches.delete(k); } } catch { /* ignore */ } toast('جارٍ إعادة التحميل بأحدث إصدار…'); setTimeout(() => location.reload(), 600); };
   $('setNameSave').onclick = async () => { const v = $('setName').value.trim(); await api.updateProfile({ displayName: v }); toast('تم الحفظ', { type: 'ok' }); };
   const r = $('setReset'); if (r) r.onclick = async () => { try { await api.resetPassword(state.user.email); toast('تم إرسال الرابط إلى بريدك', { type: 'ok' }); } catch { toast('تعذّر الإرسال', { type: 'err' }); } };
   $('setTheme').onchange = (e) => { setPref('theme', e.target.value); };
-  $('setSkin').onchange = (e) => { setPref('skin', e.target.value); toast(e.target.value === 'odoo' ? 'تم التبديل إلى مظهر Odoo' : 'تم التبديل إلى المظهر الكلاسيكي', { type: 'ok' }); };
+  $('setSkin').onchange = (e) => { setPref('look', e.target.value); toast('اتغيّر الشكل', { type: 'ok' }); };
   $('setNotify').onchange = async (e) => {
     if (e.target.checked) { if (!('Notification' in window)) { e.target.checked = false; return; } const perm = await Notification.requestPermission(); if (perm !== 'granted') { e.target.checked = false; toast('المتصفح رفض التنبيهات', { type: 'err' }); return; } }
     setPref('notify', e.target.checked); if (e.target.checked) toast('التنبيهات مفعّلة', { type: 'ok' });

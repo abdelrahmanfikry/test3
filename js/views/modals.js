@@ -3,7 +3,7 @@ import { state, notify, goalTasks, goalProgress, goalStatus, visibleGoals, taskB
 import { api, isDemo, resetDemo } from '../data.js';
 import { esc, fmtDate, fmtDateTime, relativeDue, daysFromToday, isoDate, addDays, toMillis, PRIORITIES, CATEGORIES, GOAL_COLORS, QUOTES, groupBy } from '../utils.js';
 import { toast, openModal, closeModal, confirmDialog, promptDialog, celebrate, setBusy, copyText } from '../ui.js';
-import { ensureSortable, ensureChart } from '../lib.js';
+import { ensureSortable } from '../lib.js';
 import { bulk, toggleBulk, bulkCheckbox, bindBulk, snoozeMenu, deleteTaskWithUndo, deleteGoalWithUndo } from '../bulk.js';
 import { exportJSON, importJSON, exportICS, exportProject, duplicateProject } from '../backup.js';
 import { openFocus, sessionsToday } from '../focus.js';
@@ -16,7 +16,7 @@ import { previewDigest } from '../digest.js';
 import { stageAutomationPatch, wipStatus } from '../model.js';
 import { applyLang } from '../i18n.js';
 import { projectStages, taskStage, stagePatch, completionPatch, subtaskProgress, blockers, checklistProgress, cloneFromTemplate, DEFAULT_STAGES, DEFAULT_PERSONAL_STAGES, myActivities, activityState, ACTIVITY_TYPES, hoursSpent } from '../model.js';
-import { openTask, spawnRecurrence } from '../task-panel.js';
+import { openTask } from '../task-panel.js';
 import { renderKanban } from '../kanban.js';
 import { renderGantt } from '../gantt.js';
 import { kanbanCard } from '../project-page.js';
@@ -35,6 +35,7 @@ export function openGoalModal(goal) {
   const colors = $('gColors'); const cur = goal && goal.color ? goal.color : GOAL_COLORS[0];
   colors.innerHTML = GOAL_COLORS.map(c => `<button type="button" class="swatch ${c === cur ? 'sel' : ''}" style="background:${c}" data-c="${c}" aria-label="${c}"></button>`).join('');
   colors.querySelectorAll('.swatch').forEach(b => { b.onclick = () => { colors.querySelectorAll('.swatch').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); }; });
+  const h = goal && goal.habit; $('gHabit').checked = !!h; $('gHabitN').value = h ? h.target : 1; $('gHabitPer').value = h ? h.per : 'day'; $('gHabitBox').hidden = !h; $('gHabit').onchange = () => { $('gHabitBox').hidden = !$('gHabit').checked; };
   $('gPublic').checked = goal ? goal.visibility === 'public' : false;
   $('gDelete').hidden = !isEdit;
   openModal('goalModal');
@@ -45,11 +46,12 @@ export function openGoalModal(goal) {
     if ($('gEnd').value < $('gStart').value) { toast('تاريخ النهاية قبل البداية', { type: 'err' }); return; }
     const pub = $('gPublic').checked;
     const data = { name, startDate: $('gStart').value, endDate: $('gEnd').value, note: $('gNote').value.trim(), category: $('gCategory').value, priority: $('gPriority').value, color: colors.querySelector('.sel')?.dataset.c || GOAL_COLORS[0], visibility: pub ? 'public' : 'private', visibilityMode: pub ? 'public' : (goal && goal.visibilityMode && goal.visibilityMode !== 'public' ? goal.visibilityMode : 'private') };
+    if ($('gHabit').checked) data.habit = { per: $('gHabitPer').value === 'week' ? 'week' : 'day', target: Math.max(1, Math.min(50, Math.round(Number($('gHabitN').value)) || 1)) }; else if (h) data.habit = null;
     if (!isEdit) { data.stages = DEFAULT_STAGES.map(s => ({ ...s })); data.tags = []; data.milestones = []; data.manager = state.user.uid; }
     const btn = $('goalForm').querySelector('button[type=submit]'); setBusy(btn, true);
     try {
       if (isEdit) { await api.updateGoal(goal.id, data); toast('تم حفظ التعديلات', { type: 'ok' }); closeModal('goalModal'); }
-      else { const id = await api.createGoal(data); toast('تم إنشاء المشروع 🎯', { type: 'ok' }); closeModal('goalModal'); location.hash = 'project/' + id; }
+      else { const id = await api.createGoal(data); toast('تم إنشاء المشروع 🎯', { type: 'ok' }); closeModal('goalModal'); if (!data.habit) location.hash = 'project/' + id; }
     } catch (err) { console.error(err); toast('تعذّر الحفظ', { type: 'err' }); }
     setBusy(btn, false);
   };
@@ -65,6 +67,7 @@ export function openTaskModal(task, goalId, dueDate, assignee) {
   $('tGoal').innerHTML = goals.map(g => `<option value="${g.id}">${esc(g.name)}</option>`).join('');
   $('tGoal').value = task ? task.goalId : (goalId || goals[0].id);
   $('tDue').value = task ? task.dueDate || '' : (dueDate || '');
+  $('tRemind').value = (task && task.remindAt) || ''; $('tRepeat').value = (task && task.recurrence && task.recurrence.freq) || '';
   $('tPriority').value = task ? task.priority || 'medium' : 'medium';
   $('tNotes').value = task ? task.notes || '' : '';
   const fillAssignees = () => {
@@ -85,6 +88,9 @@ export function openTaskModal(task, goalId, dueDate, assignee) {
     const name = $('tName').value.trim(); if (!name) return;
     const gsel = goalById($('tGoal').value);
     const data = { name, goalId: $('tGoal').value, dueDate: $('tDue').value || null, priority: $('tPriority').value, notes: $('tNotes').value.trim(), assignedToUid: $('tAssignee').value || null, stageId: task ? task.stageId || null : (projectStages(gsel).find(s => !s.done) || {}).id || null, assignedUserIds: $('tAssignee').value ? [$('tAssignee').value] : [] };
+    const rep = $('tRepeat').value; if (rep !== ((task && task.recurrence && task.recurrence.freq) || '')) data.recurrence = rep ? { freq: rep, interval: 1, until: null } : null;
+    if ($('tRemind').value !== ((task && task.remindAt) || '')) data.remindAt = $('tRemind').value || null;
+    if ((data.remindAt || data.recurrence) && !data.dueDate) data.dueDate = isoDate();
     const btn = $('taskForm').querySelector('button[type=submit]'); setBusy(btn, true);
     try {
       if (isEdit) { await api.updateTask(task.id, data); toast('تم حفظ التعديلات', { type: 'ok' }); }
@@ -113,7 +119,7 @@ export async function openAccessModal(goal) {
   $('aSave').onclick = async () => {
     const mode = $('aMode').value;
     const checked = [...list.querySelectorAll('input:checked')].map(x => x.dataset.uid);
-    const patch = { visibility: mode === 'public' ? 'public' : 'private', visibilityMode: mode };
+    const patch = { visibility: mode === 'public' || mode === 'denylist' ? 'public' : 'private', visibilityMode: mode }; // «الجميع ما عدا» محتاجة رؤية عامة، وإلا لا يراه أحد
     if (mode === 'private' || mode === 'allowlist') { patch.assignedUserIds = checked.length ? checked : [goal.createdBy]; patch.blockedUserIds = []; }
     else if (mode === 'denylist') { patch.blockedUserIds = checked; patch.assignedUserIds = goal.assignedUserIds || [goal.createdBy]; }
     else { patch.blockedUserIds = []; }

@@ -3,7 +3,7 @@ import { state, notify, goalTasks, goalProgress, goalStatus, visibleGoals, taskB
 import { api, isDemo, resetDemo } from '../data.js';
 import { esc, fmtDate, fmtDateTime, relativeDue, daysFromToday, isoDate, addDays, toMillis, PRIORITIES, CATEGORIES, GOAL_COLORS, QUOTES, groupBy } from '../utils.js';
 import { toast, openModal, closeModal, confirmDialog, promptDialog, celebrate, setBusy, copyText } from '../ui.js';
-import { ensureSortable, ensureChart } from '../lib.js';
+import { ensureSortable } from '../lib.js';
 import { bulk, toggleBulk, bulkCheckbox, bindBulk, snoozeMenu, deleteTaskWithUndo, deleteGoalWithUndo } from '../bulk.js';
 import { exportJSON, importJSON, exportICS, exportProject, duplicateProject } from '../backup.js';
 import { openFocus, sessionsToday } from '../focus.js';
@@ -16,13 +16,14 @@ import { previewDigest } from '../digest.js';
 import { stageAutomationPatch, wipStatus } from '../model.js';
 import { applyLang } from '../i18n.js';
 import { projectStages, taskStage, stagePatch, completionPatch, subtaskProgress, blockers, checklistProgress, cloneFromTemplate, DEFAULT_STAGES, DEFAULT_PERSONAL_STAGES, myActivities, activityState, ACTIVITY_TYPES, hoursSpent } from '../model.js';
-import { openTask, spawnRecurrence } from '../task-panel.js';
+import { openTask } from '../task-panel.js';
+import { setTaskDone } from '../complete.js';
 import { renderKanban } from '../kanban.js';
 import { renderGantt } from '../gantt.js';
 import { kanbanCard } from '../project-page.js';
 import { $, BUCKETS, STATUS, filters, goalById, avatar, priorityBadge, ring, emptyState, weekStart, heatmapHtml, weekStripHtml, workloadHtml, applyGanttChange, stageMovePatch, parseQuick, renderTaskGroups, taskList, taskRow, bindTaskList, exportCSV } from './shared.js';
 import { openTaskModal } from './modals.js';
-let kanbanFolded = null;
+let kanbanFolded = null, filtersOpen = false;
 
 // ================= المهام =================
 export function renderTasks(el) {
@@ -32,8 +33,7 @@ export function renderTasks(el) {
   if (f.goal !== 'all') list = list.filter(t => t.goalId === f.goal);
   if (f.tag !== 'all') list = list.filter(t => (t.tags || []).includes(f.tag));
   if (f.star) list = list.filter(t => t.starred);
-  if (f.assignee === 'me') list = list.filter(t => t.assignedToUid === state.user.uid);
-  else if (f.assignee !== 'all') list = list.filter(t => t.assignedToUid === f.assignee);
+  if (f.assignee !== 'all') { const who = f.assignee === 'me' ? state.user.uid : f.assignee; list = list.filter(t => t.assignedToUid === who || (t.assignedUserIds || []).includes(who)); }
   if (f.priority !== 'all') list = list.filter(t => (t.priority || 'medium') === f.priority);
   if (f.status === 'open') list = list.filter(t => !t.completed);
   if (f.status === 'done') list = list.filter(t => t.completed);
@@ -43,9 +43,10 @@ export function renderTasks(el) {
   const allTags = f.goal !== 'all' ? (goalById(f.goal)?.tags || []) : goals.flatMap(g => (g.tags || []).map(x => ({ ...x, goal: g.name })));
   const saved = (state.profile && state.profile.savedFilters) || [];
   el.innerHTML = `
-    <div class="toolbar">
+    <div class="toolbar tasks-bar ${filtersOpen ? 'open' : ''}">
       <div class="view-switch">${[['list', 'قائمة', 'list'], ['kanban', 'كانبان', 'grip'], ['my', 'مهامي', 'user'], ['gantt', 'جانت', 'chart']].map(([k, v, i]) => `<button class="${f.view === k ? 'on' : ''}" data-tview="${k}"><svg class="ic"><use href="#i-${i}"/></svg>${v}</button>`).join('')}</div>
       <div class="seg">${[['open', 'مفتوحة'], ['done', 'منجزة'], ['all', 'الكل']].map(([k, v]) => `<button class="${f.status === k ? 'active' : ''}" data-status="${k}">${v}</button>`).join('')}</div>
+      <button class="btn tasks-more" id="tasksFilters" aria-expanded="${filtersOpen}">بحث وفلاتر${[f.goal !== 'all', f.assignee !== 'all', f.priority !== 'all', f.tag !== 'all', f.star, !!f.q].filter(Boolean).length ? ` (${[f.goal !== 'all', f.assignee !== 'all', f.priority !== 'all', f.tag !== 'all', f.star, !!f.q].filter(Boolean).length})` : ''}</button>
       <div class="toolbar-right">
         <div class="search"><svg class="ic"><use href="#i-search"/></svg><input type="search" id="tasksQ" placeholder="ابحث في المهام…" value="${esc(f.q)}"></div>
         <select id="tasksGoal"><option value="all">كل الأهداف</option>${goals.filter(g => !g.archived).map(g => `<option value="${g.id}" ${f.goal === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>
@@ -76,8 +77,7 @@ export function renderTasks(el) {
   el.querySelectorAll('[data-sf]').forEach(b => { b.onclick = () => { const s = saved.find(x => x.id === b.dataset.sf); if (!s) return; if (f.savedId === s.id) { f.savedId = null; Object.assign(f, { q: '', goal: 'all', assignee: 'all', priority: 'all', status: 'open', tag: 'all', star: false }); } else { Object.assign(f, s.filters, { savedId: s.id }); } renderTasks(el); }; });
   $('sfSave').onclick = async () => { const name = await promptDialog('اسم الفلتر', ''); if (!name) return; const { savedId, ...rest } = f; const sf = { id: Date.now().toString(36), name, filters: rest }; await api.updateProfile({ savedFilters: [...saved, sf] }); f.savedId = sf.id; toast('تم حفظ الفلتر', { type: 'ok' }); renderTasks(el); };
   const sd = $('sfDel'); if (sd) sd.onclick = async () => { await api.updateProfile({ savedFilters: saved.filter(x => x.id !== f.savedId) }); f.savedId = null; renderTasks(el); };
-  $('tasksQ').oninput = (e) => { f.q = e.target.value; $('tasksBody').innerHTML = renderTaskGroups(applyFilters(), f.group); bindTaskList($('tasksBody')); };
-  const applyFilters = () => { renderTasks(el); return []; };
+  $('tasksQ').oninput = (e) => { if (e.isComposing) return; f.q = e.target.value; const pos = e.target.selectionStart; renderTasks(el); const q = $('tasksQ'); q.focus(); try { q.setSelectionRange(pos, pos); } catch { /* ignore */ } };
   $('tasksGoal').onchange = (e) => { f.goal = e.target.value; renderTasks(el); };
   $('tasksAssignee').onchange = (e) => { f.assignee = e.target.value; renderTasks(el); };
   $('tasksPriority').onchange = (e) => { f.priority = e.target.value; renderTasks(el); };
@@ -90,8 +90,9 @@ export function renderTasks(el) {
     const parsed = parseQuick(raw);
     await api.createTask({ ...parsed, goalId, assignedToUid: state.user.uid });
     $('quickAddName').value = '';
-    toast('تمت إضافة المهمة', { type: 'ok' });
+    toast(parsed.dueDate ? `اتضافت: ${relativeDue(parsed.dueDate)}${parsed.remindAt ? ' ' + parsed.remindAt : ''}` : 'تمت إضافة المهمة', { type: 'ok' });
   };
+  $('tasksFilters').onclick = () => { filtersOpen = !filtersOpen; renderTasks(el); };
   bindTaskList(el);
 }
 
@@ -113,9 +114,7 @@ function renderTasksKanban(container, list, goals) {
       const t = state.tasks.find(x => x.id === taskId); const g = goalById(t.goalId);
       const s = single ? projectStages(g).find(x => x.id === colId) : projectStages(g).find(x => 'n:' + x.name === colId);
       if (!s) { toast(`المشروع «${g.name}» ليس فيه مرحلة بهذا الاسم`, { type: 'err' }); renderTasks(document.getElementById('view')); return; }
-      const p = stageMovePatch(t, g, s);
-      await api.updateTask(taskId, p); api.reorderTasks(ids).catch(() => {});
-      if (s.done && t.recurrence && t.recurrence.freq && !t.completed) spawnRecurrence(t);
+      await setTaskDone(t, !!s.done, stageMovePatch(t, g, s)); api.reorderTasks(ids).catch(() => {});
     },
     onQuickAdd: single ? (colId, name) => api.createTask({ name, goalId: single.id, stageId: colId, priority: 'medium', assignedToUid: state.user.uid, dueDate: null }) : null,
   });
@@ -134,8 +133,8 @@ function renderMyKanban(container, list) {
       const s = stages.find(x => x.id === colId); const t = state.tasks.find(x => x.id === taskId); if (!s || !t) return;
       const nm = { ...map, [taskId]: colId };
       await api.updateProfile({ personalStageMap: nm });
-      if (s.done && !t.completed) { const g = goalById(t.goalId); const p = completionPatch(g, true); p.completedAt = isDemo() ? Date.now() : window.firebase.firestore.FieldValue.serverTimestamp(); await api.updateTask(taskId, p); }
-      else if (!s.done && t.completed) await api.updateTask(taskId, completionPatch(goalById(t.goalId), false));
+      if (s.done && !t.completed) await setTaskDone(t, true);
+      else if (!s.done && t.completed) await setTaskDone(t, false);
     },
     onColMenu: async (col, btn) => { const n = await promptDialog('اسم المرحلة الشخصية', col.name); if (!n) return; await api.updateProfile({ personalStages: stages.map(s => s.id === col.id ? { ...s, name: n } : s) }); },
   });

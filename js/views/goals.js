@@ -3,7 +3,7 @@ import { state, notify, goalTasks, goalProgress, goalStatus, visibleGoals, taskB
 import { api, isDemo, resetDemo } from '../data.js';
 import { esc, fmtDate, fmtDateTime, relativeDue, daysFromToday, isoDate, addDays, toMillis, PRIORITIES, CATEGORIES, GOAL_COLORS, QUOTES, groupBy } from '../utils.js';
 import { toast, openModal, closeModal, confirmDialog, promptDialog, celebrate, setBusy, copyText } from '../ui.js';
-import { ensureSortable, ensureChart } from '../lib.js';
+import { ensureSortable } from '../lib.js';
 import { bulk, toggleBulk, bulkCheckbox, bindBulk, snoozeMenu, deleteTaskWithUndo, deleteGoalWithUndo } from '../bulk.js';
 import { exportJSON, importJSON, exportICS, exportProject, duplicateProject } from '../backup.js';
 import { openFocus, sessionsToday } from '../focus.js';
@@ -16,7 +16,8 @@ import { previewDigest } from '../digest.js';
 import { stageAutomationPatch, wipStatus } from '../model.js';
 import { applyLang } from '../i18n.js';
 import { projectStages, taskStage, stagePatch, completionPatch, subtaskProgress, blockers, checklistProgress, cloneFromTemplate, DEFAULT_STAGES, DEFAULT_PERSONAL_STAGES, myActivities, activityState, ACTIVITY_TYPES, hoursSpent } from '../model.js';
-import { openTask, spawnRecurrence } from '../task-panel.js';
+import { isHabit } from '../habits.js';
+import { openTask } from '../task-panel.js';
 import { renderKanban } from '../kanban.js';
 import { renderGantt } from '../gantt.js';
 import { kanbanCard } from '../project-page.js';
@@ -121,7 +122,7 @@ function goalCard(g) {
       ${g.visibility === 'public' ? `<span class="badge cat" title="عام"><svg class="ic"><use href="#i-globe"/></svg></span>` : ''}
     </div>
     ${g.note ? `<p class="goal-note">${esc(g.note)}</p>` : ''}
-    <div class="goal-progress">${ring(p, 56, g.color)}<div class="goal-progress-txt"><strong>${ts.length - open}/${ts.length}</strong> مهمة منجزة<br><span class="hint ${n != null && n < 0 && st !== 'done' ? 'c-danger' : n != null && n <= 3 && st !== 'done' ? 'c-warn' : ''}">${st === 'done' ? 'اكتمل الهدف 🎉' : n == null ? '' : n < 0 ? `تجاوز الموعد بـ ${-n} يوم` : n === 0 ? 'ينتهي اليوم' : `باقي ${n} يوم`}</span></div></div>
+    <div class="goal-progress">${ring(p, 56, g.color)}<div class="goal-progress-txt">${isHabit(g) ? `<strong>التزام</strong> ${g.habit.target} ${g.habit.per === 'week' ? 'في الأسبوع' : 'في اليوم'}<br>` : `<strong>${ts.length - open}/${ts.length}</strong> مهمة منجزة<br>`}<span class="hint ${n != null && n < 0 && st !== 'done' ? 'c-danger' : n != null && n <= 3 && st !== 'done' ? 'c-warn' : ''}">${st === 'done' ? 'اكتمل' : n == null ? '' : n < 0 ? `تجاوز الموعد بـ ${-n} يوم` : n === 0 ? 'ينتهي اليوم' : `باقي ${n} يوم`}</span></div></div>
     <div class="goal-foot">
       <div class="avatars">${(g.assignedUserIds || []).slice(0, 4).map(u => avatar(u, 26)).join('')}${(g.assignedUserIds || []).length > 4 ? `<span class="avatar more">+${g.assignedUserIds.length - 4}</span>` : ''}</div>
       <span class="hint">${fmtDate(g.startDate)} → ${fmtDate(g.endDate)}</span>

@@ -3,7 +3,7 @@ import { state, notify, goalTasks, goalProgress, goalStatus, visibleGoals, taskB
 import { api, isDemo, resetDemo } from '../data.js';
 import { esc, fmtDate, fmtDateTime, relativeDue, daysFromToday, isoDate, addDays, toMillis, PRIORITIES, CATEGORIES, GOAL_COLORS, QUOTES, groupBy } from '../utils.js';
 import { toast, openModal, closeModal, confirmDialog, promptDialog, celebrate, setBusy, copyText } from '../ui.js';
-import { ensureSortable, ensureChart } from '../lib.js';
+import { ensureSortable } from '../lib.js';
 import { bulk, toggleBulk, bulkCheckbox, bindBulk, snoozeMenu, deleteTaskWithUndo, deleteGoalWithUndo } from '../bulk.js';
 import { exportJSON, importJSON, exportICS, exportProject, duplicateProject } from '../backup.js';
 import { openFocus, sessionsToday } from '../focus.js';
@@ -17,7 +17,7 @@ import { stageAutomationPatch, wipStatus } from '../model.js';
 import { applyLang } from '../i18n.js';
 import { errorsPanelHtml } from '../monitor.js';
 import { projectStages, taskStage, stagePatch, completionPatch, subtaskProgress, blockers, checklistProgress, cloneFromTemplate, DEFAULT_STAGES, DEFAULT_PERSONAL_STAGES, myActivities, activityState, ACTIVITY_TYPES, hoursSpent } from '../model.js';
-import { openTask, spawnRecurrence } from '../task-panel.js';
+import { openTask } from '../task-panel.js';
 import { renderKanban } from '../kanban.js';
 import { renderGantt } from '../gantt.js';
 import { kanbanCard } from '../project-page.js';
@@ -48,7 +48,7 @@ export function renderTeam(el) {
     <div class="panel"><div class="table-wrap"><table class="table" id="teamTable"><thead><tr><th>العضو</th><th>الدور</th><th>المشاريع</th><th>مفتوحة</th><th>متأخرة</th><th>منجزة</th><th>ساعات الأسبوع</th><th>سعر الساعة</th><th>الطاقة/أسبوع</th><th>آخر ظهور</th><th></th></tr></thead><tbody>${rows.map(u => `<tr data-uid="${u.uid}" data-q="${esc((u.email || '') + ' ' + (u.displayName || '')).toLowerCase()}">
       <td><div class="who"><span class="online-dot ${u.online ? 'on' : ''}" title="${u.online ? 'متصل الآن' : 'غير متصل'}"></span>${avatar(u.uid, 30)}<div><button class="linkbtn" data-member="${u.uid}"><strong>${esc(u.displayName || u.email)}</strong></button><div class="hint">${esc(u.email || '')}</div></div></div></td>
       <td><span class="badge ${u.role === 'admin' ? 'st-done' : 'cat'}">${u.role === 'admin' ? 'مشرف' : 'مستخدم'}</span></td>
-      <td>${u.goals}</td><td>${u.open}${u.wl && u.wl.level === 'over' ? ' <span class="badge st-late" title="مثقل: ' + u.wl.hours + '/' + u.wl.capacity + ' ساعة هذا الأسبوع">مثقل</span>' : u.wl && u.wl.level === 'high' ? ' <span class="badge cat c-warn">مرتفع</span>' : ''}</td><td class="${u.late ? 'c-danger' : ''}">${u.late}</td><td class="c-ok">${u.done}</td><td>${u.hours || '—'}</td>
+      <td>${u.goals}</td><td>${u.open.length}${u.wl && u.wl.level === 'over' ? ' <span class="badge st-late" title="مثقل: ' + u.wl.hours + '/' + u.wl.capacity + ' ساعة هذا الأسبوع">مثقل</span>' : u.wl && u.wl.level === 'high' ? ' <span class="badge cat c-warn">مرتفع</span>' : ''}</td><td class="${u.late ? 'c-danger' : ''}">${u.late}</td><td class="c-ok">${u.done}</td><td>${u.hours || '—'}</td>
       <td><input type="number" class="cell-input" data-rate="${u.uid}" value="${u.hourlyRate || ''}" placeholder="0" min="0" title="سعر الساعة"></td><td><input type="number" class="cell-input" data-cap="${u.uid}" value="${u.weeklyCapacity || ''}" placeholder="40" min="1" title="الطاقة الأسبوعية (ساعات)"></td>
       <td class="hint">${u.seen ? fmtDateTime(u.lastSeen) : '—'}</td>
       <td><div class="btn-row" style="margin:0"><button class="btn btn-sm" data-member="${u.uid}">التفاصيل</button>${u.uid !== state.user.uid ? `<button class="btn btn-sm" data-role="${u.role === 'admin' ? 'user' : 'admin'}">${u.role === 'admin' ? 'إزالة الإشراف' : 'ترقية لمشرف'}</button>` : '<span class="hint">أنت</span>'}</div></td>
@@ -70,7 +70,7 @@ export function openMember(uid) {
   const byGoal = groupBy(sortTasks(s.open), t => t.goalId);
   $('memberBody').innerHTML = `
     <div class="member-head">${avatar(u.uid, 52)}<div><h2 style="margin:0">${esc(u.displayName || u.email)} <span class="online-dot ${s.online ? 'on' : ''}"></span></h2><div class="hint">${esc(u.email || '')} · ${u.role === 'admin' ? 'مشرف' : 'مستخدم'} · آخر ظهور ${s.seen ? fmtDateTime(u.lastSeen) : '—'}</div></div></div>
-    <div class="member-stats"><div><strong>${s.open}</strong><span class="hint">مفتوحة</span></div><div><strong class="${s.late ? 'c-danger' : ''}">${s.late}</strong><span class="hint">متأخرة</span></div><div><strong class="c-ok">${s.done}</strong><span class="hint">منجزة</span></div></div>
+    <div class="member-stats"><div><strong>${s.open.length}</strong><span class="hint">مفتوحة</span></div><div><strong class="${s.late ? 'c-danger' : ''}">${s.late}</strong><span class="hint">متأخرة</span></div><div><strong class="c-ok">${s.done}</strong><span class="hint">منجزة</span></div></div>
     <div class="btn-row"><button class="btn btn-primary btn-sm" id="memberAssign"><svg class="ic"><use href="#i-plus"/></svg> تكليف بمهمة</button><button class="btn btn-sm" id="memberTasks">كل مهامه</button></div>
     ${byGoal.size ? [...byGoal.entries()].map(([gid, ts]) => `<h4 class="grp-title">${esc(goalById(gid)?.name || '—')} <small>${ts.length}</small></h4>${taskList(ts.slice(0, 6), { compact: true })}`).join('') : '<p class="muted" style="margin-top:.8rem">لا مهام مفتوحة.</p>'}`;
   openModal('memberModal');

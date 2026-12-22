@@ -3,7 +3,7 @@ import { state, notify, goalTasks, goalProgress, goalStatus, visibleGoals, taskB
 import { api, isDemo, resetDemo } from '../data.js';
 import { esc, fmtDate, fmtDateTime, relativeDue, daysFromToday, isoDate, addDays, toMillis, PRIORITIES, CATEGORIES, GOAL_COLORS, QUOTES, groupBy } from '../utils.js';
 import { toast, openModal, closeModal, confirmDialog, promptDialog, celebrate, setBusy, copyText } from '../ui.js';
-import { ensureSortable, ensureChart } from '../lib.js';
+import { ensureSortable } from '../lib.js';
 import { bulk, toggleBulk, bulkCheckbox, bindBulk, snoozeMenu, deleteTaskWithUndo, deleteGoalWithUndo } from '../bulk.js';
 import { exportJSON, importJSON, exportICS, exportProject, duplicateProject } from '../backup.js';
 import { openFocus, sessionsToday } from '../focus.js';
@@ -16,7 +16,7 @@ import { previewDigest } from '../digest.js';
 import { stageAutomationPatch, wipStatus } from '../model.js';
 import { applyLang } from '../i18n.js';
 import { projectStages, taskStage, stagePatch, completionPatch, subtaskProgress, blockers, checklistProgress, cloneFromTemplate, DEFAULT_STAGES, DEFAULT_PERSONAL_STAGES, myActivities, activityState, ACTIVITY_TYPES, hoursSpent } from '../model.js';
-import { openTask, spawnRecurrence } from '../task-panel.js';
+import { openTask } from '../task-panel.js';
 import { renderKanban } from '../kanban.js';
 import { renderGantt } from '../gantt.js';
 import { kanbanCard } from '../project-page.js';
@@ -72,7 +72,7 @@ export function renderCalendar(el) {
   const sel = filters.calendarSelected || todayIso;
   el.innerHTML = `
     <div class="toolbar">
-      <div class="cal-nav"><button class="iconbtn" id="calPrev"><svg class="ic"><use href="#i-next"/></svg></button><h2>${first.toLocaleDateString('ar-EG', { month: 'long', year: 'numeric' })}</h2><button class="iconbtn" id="calNext"><svg class="ic"><use href="#i-prev"/></svg></button><button class="btn btn-sm" id="calToday">اليوم</button></div>
+      <div class="cal-nav"><button class="iconbtn" id="calPrev"><svg class="ic"><use href="#i-next"/></svg></button><h2>${first.toLocaleDateString('ar-EG-u-nu-latn', { month: 'long', year: 'numeric' })}</h2><button class="iconbtn" id="calNext"><svg class="ic"><use href="#i-prev"/></svg></button><button class="btn btn-sm" id="calToday">اليوم</button></div>
       <div class="toolbar-right">${calViewSeg('month')}<button class="btn" id="calIcs" title="تصدير إلى Google Calendar / Outlook"><svg class="ic"><use href="#i-download"/></svg> .ics</button><button class="btn btn-primary" id="calAdd"><svg class="ic"><use href="#i-plus"/></svg> مهمة في ${fmtDate(sel)}</button></div>
     </div>
     <div class="grid-cal">
