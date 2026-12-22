@@ -58,16 +58,30 @@ export function blockers(task, tasks) {
   return (task.blockedBy || []).map(id => tasks.find(t => t.id === id)).filter(t => t && !t.completed);
 }
 
-/** تاريخ التكرار التالي */
-export function nextOccurrence(rec, fromIso) {
+/** يوم الشهر اللي التكرار ماشي عليه: المحفوظ طول ما الموعد متفق معاه (28 فبراير لتكرار يوم 31)، ولو الموعد اتنقل يبقى اليوم الجديد */
+export function monthDay(rec, iso) {
+  const [y, m, d] = iso.split('-').map(Number), last = new Date(y, m, 0).getDate();
+  return rec.day && Math.min(Number(rec.day), last) === d ? Number(rec.day) : d;
+}
+/** تاريخ التكرار التالي. notBefore (اختياري): يتخطّى المواعيد اللي فاتت لحد أول موعد في اليوم ده أو بعده */
+export function nextOccurrence(rec, fromIso, notBefore = null) {
+  if (rec && rec.freq === 'monthly' && fromIso) rec = { ...rec, day: monthDay(rec, fromIso) }; // قبل أول خطوة، وإلا تخطّي الشهور الفايتة ينزلق من 31 لـ 28
+  let iso = stepOccurrence(rec, fromIso);
+  for (let i = 0; iso && notBefore && iso < notBefore && i < 2000; i++) iso = stepOccurrence(rec, iso);
+  return iso;
+}
+function stepOccurrence(rec, fromIso) {
   if (!rec || !rec.freq) return null;
   const base = fromIso ? new Date(fromIso + 'T00:00:00') : new Date();
   const d = new Date(base);
   const n = Math.max(1, Number(rec.interval) || 1);
   if (rec.freq === 'daily') d.setDate(d.getDate() + n);
-  else if (rec.freq === 'weekly') d.setDate(d.getDate() + 7 * n);
+  else if (rec.freq === 'weekly' && rec.days && rec.days.length) { // أيام محددة في الأسبوع (0 = الأحد)، والأسبوع يبدأ السبت
+    const off = (x) => (x.getDay() + 1) % 7, start = off(d);
+    for (let i = 1; i <= 7 * n + 7; i++) { const x = new Date(d); x.setDate(x.getDate() + i); const wk = Math.floor((start + i) / 7); if (rec.days.includes(x.getDay()) && wk % n === 0) { d.setTime(x.getTime()); break; } }
+  } else if (rec.freq === 'weekly') d.setDate(d.getDate() + 7 * n);
   else if (rec.freq === 'biweekly') d.setDate(d.getDate() + 14 * n);
-  else if (rec.freq === 'monthly') { const day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + n); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); } // لا يتجاوز نهاية الشهر (31 يناير → 28 فبراير)
+  else if (rec.freq === 'monthly') { const day = Number(rec.day) || d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + n); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); } // لا يتجاوز نهاية الشهر (31 يناير → 28 فبراير)
   const iso = isoDate(d);
   if (rec.until && iso > rec.until) return null;
   return iso;

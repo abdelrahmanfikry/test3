@@ -1,9 +1,10 @@
 // إشعارات على السيرفر (مجموعة notifications في Firestore) تُقرأ من كل الأجهزة + Web Push عبر FCM.
 import { state } from './store.js';
 import { api, isDemo, FCM_VAPID_KEY } from './data.js';
-import { toMillis, relativeDue } from './utils.js';
+import { toMillis, relativeDue, inQuietHours } from './utils.js';
 import { toast } from './ui.js';
 import { loadScript } from './lib.js';
+import { sysNotify } from './sysnotify.js';
 
 const TYPES = { assigned: ['👤', 'تكليف جديد'], mention: ['💬', 'ذكرك أحدهم'], comment: ['💬', 'تعليق جديد'], done: ['✅', 'أُنجزت مهمة'], stage: ['📌', 'تغيّرت المرحلة'], due: ['📅', 'موعد قريب'], system: ['ℹ️', 'تنبيه'] };
 let seenIds = null;
@@ -20,8 +21,8 @@ export function onServerNotifications(list) {
   list.forEach(n => seenIds.add(n.id));
   for (const n of fresh.slice(0, 3)) {
     toast(`${TYPES[n.type] ? TYPES[n.type][0] : '🔔'} ${n.title}`, { ms: 5000 });
-    if (document.visibilityState !== 'visible' && 'Notification' in window && Notification.permission === 'granted') {
-      try { new Notification(n.title, { body: `${n.byName ? n.byName + ': ' : ''}${n.body || ''}`, icon: 'icons/icon-192.png', tag: n.id }); } catch { /* ignore */ }
+    if (document.visibilityState !== 'visible' && 'Notification' in window && Notification.permission === 'granted' && !inQuietHours(new Date(), state.prefs)) {
+      sysNotify(n.title, { body: `${n.byName ? n.byName + ': ' : ''}${n.body || ''}`, tag: n.id, url: n.taskId ? './#task/' + n.taskId : './' });
     }
   }
 }

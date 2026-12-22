@@ -3,7 +3,7 @@ import { state } from './store.js';
 import { api, isDemo } from './data.js';
 import { toMillis } from './utils.js';
 
-const HEARTBEAT = 30000, STALE = 90000, TYPING_STALE = 8000;
+const HEARTBEAT = 60000, STALE = 150000, TYPING_STALE = 8000;
 let cur = { page: '', projectId: null, taskId: null, typing: null }, lastSent = 0, timer = null, started = false;
 
 function send(force) {

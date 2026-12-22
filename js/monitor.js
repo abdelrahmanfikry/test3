@@ -1,6 +1,7 @@
 // مراقبة الأخطاء: تلتقط أي خطأ غير معالج عند المستخدمين وتحفظه محلياً وفي Firestore (clientErrors) ليراه المشرف،
 // مع دعم اختياري لـ Sentry عبر SENTRY_DSN.
 import { state } from './store.js';
+import { esc } from './utils.js';
 import { loadScript } from './lib.js';
 
 /** ضع DSN من Sentry هنا لتفعيل الإرسال إليه (اختياري). */
@@ -43,6 +44,6 @@ export function initMonitor(adapter) {
 /** HTML لوحة الأخطاء (إعدادات/فريق) */
 export function errorsPanelHtml(list, { title = 'تقرير الأخطاء على هذا الجهاز', admin = false } = {}) {
   return `<div class="panel"><div class="panel-head"><h2>🩺 ${title} <small class="hint">${list.length}</small></h2>${!admin && list.length ? '<button class="btn btn-sm" id="errClear">مسح</button>' : ''}</div>
-    ${list.length ? `<div class="trash-list">${list.slice(0, 20).map(e => `<div class="trash-row"><span class="c-danger">●</span><div class="trash-main"><strong title="${(e.stack || '').replace(/"/g, '&quot;')}">${String(e.message).replace(/</g, '&lt;')}</strong><div class="hint">${String(e.source).replace(/</g, '&lt;')} · ${e.page || ''} · ${new Date(e.at && e.at.toMillis ? e.at.toMillis() : e.at).toLocaleString('ar-EG')}${admin && e.uid ? ` · ${e.uid.slice(0, 6)}` : ''}${e.ua ? ` · ${/Mobile|Android|iPhone/.test(e.ua) ? '📱' : '💻'}` : ''}</div></div></div>`).join('')}</div>` : '<p class="muted">لا أخطاء مسجّلة 🎉</p>'}
+    ${list.length ? `<div class="trash-list">${list.slice(0, 20).map(e => `<div class="trash-row"><span class="c-danger">●</span><div class="trash-main"><strong title="${esc(e.stack || '')}">${esc(e.message)}</strong><div class="hint">${esc(e.source)} · ${esc(e.page || '')} · ${new Date(e.at && e.at.toMillis ? e.at.toMillis() : e.at).toLocaleString('ar-EG-u-nu-latn')}${admin && e.uid ? ` · ${esc(String(e.uid).slice(0, 6))}` : ''}${e.ua ? ` · ${/Mobile|Android|iPhone/.test(e.ua) ? '📱' : '💻'}` : ''}</div></div></div>`).join('')}</div>` : '<p class="muted">لا أخطاء مسجّلة 🎉</p>'}
     <p class="hint" style="margin-top:.5rem">${admin ? 'أخطاء واجهة المستخدمين خلال آخر 30 يوماً (مجموعة clientErrors).' : 'تُلتقط الأخطاء غير المتوقعة تلقائياً وتُرسل للمشرف لتشخيصها.'}</p></div>`;
 }

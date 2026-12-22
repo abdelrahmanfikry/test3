@@ -32,14 +32,14 @@ export function fmtDate(iso, opts) {
   if (!iso) return '';
   try {
     const d = iso instanceof Date ? iso : new Date(String(iso).length === 10 ? iso + 'T00:00:00' : iso);
-    return d.toLocaleDateString('ar-EG', opts || { year: 'numeric', month: 'short', day: 'numeric' });
+    return d.toLocaleDateString('ar-EG-u-nu-latn', opts || { year: 'numeric', month: 'short', day: 'numeric' });
   } catch { return ''; }
 }
 
 export function fmtDateTime(d) {
   try {
     const x = d && d.toDate ? d.toDate() : d instanceof Date ? d : new Date(d);
-    return x.toLocaleString('ar-EG', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return x.toLocaleString('ar-EG-u-nu-latn', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   } catch { return ''; }
 }
 
@@ -50,8 +50,8 @@ export function relativeDue(iso) {
   if (n === 0) return 'اليوم';
   if (n === 1) return 'غداً';
   if (n === -1) return 'أمس';
-  if (n < 0) return `متأخرة ${-n} يوم`;
-  if (n <= 7) return `باقي ${n} أيام`;
+  if (n < 0) return `متأخرة ${n === -2 ? 'يومين' : -n <= 10 ? `${-n} أيام` : `${-n} يوم`}`;
+  if (n <= 7) return n === 2 ? 'بعد يومين' : `باقي ${n} أيام`;
   return fmtDate(iso);
 }
 
@@ -93,3 +93,19 @@ export const QUOTES = [
   'لو شعرت بالتعب، تذكّر لماذا بدأت.',
   'أهدافك تستحق كل جهد تبذله اليوم.',
 ];
+
+/** هل الوقت داخل «ساعات الهدوء»؟ يدعم المدى اللي بيعدّي نص الليل (22:00 → 07:00). prefs: { quietOn, quietFrom, quietTo } */
+export function inQuietHours(now = new Date(), prefs = {}) {
+  if (!prefs || !prefs.quietOn) return false;
+  const mins = (v, d) => { const m = /^(\d{1,2}):(\d{2})$/.exec(v || ''); return m ? Number(m[1]) * 60 + Number(m[2]) : d; };
+  const from = mins(prefs.quietFrom, 22 * 60), to = mins(prefs.quietTo, 7 * 60), cur = now.getHours() * 60 + now.getMinutes();
+  if (from === to) return false;
+  return from < to ? (cur >= from && cur < to) : (cur >= from || cur < to);
+}
+
+/** هل حان وقت التذكير اليومي؟ مرة واحدة في اليوم بعد الوقت المحدد (lastDay = آخر يوم ظهر فيه بصيغة YYYY-MM-DD) */
+export function dailyReminderDue(now = new Date(), time = '09:00', lastDay = '') {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(time || '');
+  if (!m || lastDay === isoDate(now)) return false;
+  return now.getHours() * 60 + now.getMinutes() >= Number(m[1]) * 60 + Number(m[2]);
+}

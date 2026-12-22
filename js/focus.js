@@ -1,9 +1,10 @@
 // وضع التركيز 🍅: شاشة كاملة + مؤقّت بومودورو + إنجاز المهمة + تسجيل الجلسة كساعات على المهمة.
 import { state, taskBucket, sortTasks, isMine, goalTasks } from './store.js';
-import { api, isDemo } from './data.js';
-import { esc, isoDate, uid } from './utils.js';
+import { api } from './data.js';
+import { esc, isoDate, uid, inQuietHours } from './utils.js';
 import { toast, celebrate } from './ui.js';
-import { completionPatch } from './model.js';
+import { setTaskDone } from './complete.js';
+import { sysNotify } from './sysnotify.js';
 
 const KEY = 'goals.focus';
 let overlay = null, tick = null;
@@ -105,7 +106,7 @@ async function finish() {
       const hours = Math.round((minutes() / 60) * 100) / 100;
       try { await api.updateTask(t.id, { timesheets: [...(t.timesheets || []), { id: uid(), uid: state.user.uid, date: isoDate(), hours, note: 'جلسة تركيز 🍅' }] }); } catch { /* ignore */ }
     }
-    try { if (state.prefs.notify && 'Notification' in window && Notification.permission === 'granted') new Notification('انتهت جلسة التركيز 🍅', { body: t ? `أحسنت! خذ استراحة قصيرة. (${t.name})` : 'أحسنت! خذ استراحة قصيرة.', icon: 'icons/icon-192.png' }); } catch { /* ignore */ }
+    try { if (state.prefs.notify && 'Notification' in window && Notification.permission === 'granted' && !inQuietHours(new Date(), state.prefs)) sysNotify('انتهت جلسة التركيز', { body: t ? `خد استراحة قصيرة. (${t.name})` : 'خد استراحة قصيرة.', tag: 'focus' }); } catch { /* ignore */ }
     toast('انتهت جلسة التركيز 🍅 خذ استراحة', { type: 'ok' });
     st.mode = 'break';
   } else { st.mode = 'focus'; toast('انتهت الاستراحة — جاهز لجلسة جديدة؟', { type: 'ok' }); }
@@ -115,8 +116,7 @@ async function finish() {
 async function completeTask() {
   const t = state.tasks.find(x => x.id === st.taskId); if (!t) return;
   const g = state.goals.find(x => x.id === t.goalId);
-  const p = completionPatch(g, true); p.completedAt = isDemo() ? Date.now() : window.firebase.firestore.FieldValue.serverTimestamp();
-  try { await api.updateTask(t.id, p); } catch { toast('تعذّر الحفظ', { type: 'err' }); return; }
+  try { await setTaskDone(t, true); } catch { toast('تعذّر الحفظ', { type: 'err' }); return; }
   const remaining = goalTasks(t.goalId).filter(x => !x.completed && x.id !== t.id).length;
   if (g && remaining === 0 && goalTasks(t.goalId).length > 1) celebrate('اكتمل المشروع!', `أنجزت كل مهام «${g.name}».`); else toast('أنجزت المهمة ✅', { type: 'ok' });
   const next = candidates().find(x => x.id !== t.id);

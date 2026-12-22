@@ -17,7 +17,7 @@ export function renderGantt(container, tasks, opts = {}) {
   const px = (i) => (rtl ? W - i * DAY_W : i * DAY_W);
   // رؤوس الشهور
   const months = [];
-  for (let i = 0; i < days; i++) { const d = addDays(range.start, i); const k = `${d.getFullYear()}-${d.getMonth()}`; if (!months.length || months[months.length - 1].k !== k) months.push({ k, label: d.toLocaleDateString('ar-EG', { month: 'long', year: 'numeric' }), from: i, n: 1 }); else months[months.length - 1].n++; }
+  for (let i = 0; i < days; i++) { const d = addDays(range.start, i); const k = `${d.getFullYear()}-${d.getMonth()}`; if (!months.length || months[months.length - 1].k !== k) months.push({ k, label: d.toLocaleDateString('ar-EG-u-nu-latn', { month: 'long', year: 'numeric' }), from: i, n: 1 }); else months[months.length - 1].n++; }
   const dayCells = Array.from({ length: days }, (_, i) => { const d = addDays(range.start, i); return `<span class="g-day ${d.getDay() === 5 ? 'fri' : ''} ${i === todayIdx ? 'today' : ''}">${d.getDate()}</span>`; }).join('');
   const milestones = opts.project && opts.project.milestones ? opts.project.milestones.filter(m => m.date) : [];
   // مواضع الأشرطة لرسم خطوط الاعتماديات

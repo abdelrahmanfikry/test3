@@ -10,6 +10,7 @@ import { openFocus } from './focus.js';
 import { saveAsTemplate } from './templates.js';
 import { setTyping, typers, setPresence } from './presence.js';
 import { stageMovePatch } from './views.js';
+import { setTaskDone, spawnRecurrence } from './complete.js';
 
 const $ = (id) => document.getElementById(id);
 let currentId = null, tab = 'details', messages = [], timerStart = null, timerTick = null;
@@ -27,7 +28,7 @@ export function openTask(id, initialTab) {
   render();
   document.dispatchEvent(new CustomEvent('goals:open', { detail: { type: 'task', id } }));
   setPresence({ taskId: id });
-  api.loadMessages(id).then(m => { messages = m; if (currentId === id) renderChatter(); });
+  api.loadMessages(id).then(m => { if (currentId === id) { messages = m; renderChatter(); } });
 }
 export function closeTask() { const d = $('taskDrawer'); d.classList.remove('open'); setTimeout(() => { d.hidden = true; }, 250); $('taskDrawerBg').hidden = true; currentId = null; setPresence({ taskId: null, typing: null }); }
 /** تحديث مؤشر «يكتب…» دون إعادة رسم البطاقة */
@@ -79,7 +80,7 @@ function render() {
   const op = d.querySelector('[data-open-project]'); if (op && op.dataset.openProject) op.onclick = () => { closeTask(); location.hash = `project/${op.dataset.openProject}`; };
   $('tpName').onchange = (e) => { const v = e.target.value.trim(); if (v && v !== t.name) patch({ name: v }); };
   $('tpStar').onclick = () => patch({ starred: !t.starred });
-  const del = $('tpDelete'); if (del) del.onclick = async () => { if (await deleteTaskWithUndo(t)) { for (const s of subs) await api.deleteTask(s.id).catch(() => {}); closeTask(); } };
+  const del = $('tpDelete'); if (del) del.onclick = async () => { if (await deleteTaskWithUndo(t)) closeTask(); };
   $('tpMore').onclick = (e) => {
     const items = [
       { label: 'نسخ رابط المهمة', icon: 'link', run: () => copyText(`${location.origin}${location.pathname}#task/${t.id}`, 'تم نسخ رابط المهمة') },
@@ -89,7 +90,7 @@ function render() {
       items.push({ label: 'تأجيل الموعد…', icon: 'cal', run: () => snoozeMenu(t, e.target.closest('button')) });
       items.push({ label: 'حفظ كقالب مهمة', icon: 'archive', run: () => saveAsTemplate(t) });
       items.push({ label: 'تكرار المهمة (نسخة)', icon: 'copy', run: async () => { const id = await api.createTask({ name: `${t.name} (نسخة)`, goalId: t.goalId, stageId: t.stageId || null, priority: t.priority || 'medium', notes: t.notes || '', tags: t.tags || [], plannedHours: t.plannedHours || 0, dueDate: t.dueDate || null, startDate: t.startDate || null, assignedToUid: t.assignedToUid || state.user.uid, assignedUserIds: t.assignedUserIds || [], parentId: t.parentId || null, checklist: (t.checklist || []).map(c => ({ ...c, id: uid(), done: false })), recurrence: t.recurrence || null }); toast('تم إنشاء نسخة', { type: 'ok' }); if (id) openTask(id); } });
-      items.push({ label: t.completed ? 'إعادة فتح المهمة' : 'إنجاز المهمة ✓', icon: 'check', run: () => { const p = completionPatch(g, !t.completed); if (!t.completed) p.completedAt = isDemo() ? Date.now() : window.firebase.firestore.FieldValue.serverTimestamp(); patch(p); } });
+      items.push({ label: t.completed ? 'إعادة فتح المهمة' : 'إنجاز المهمة ✓', icon: 'check', run: () => setTaskDone(t, !t.completed).catch(() => toast('تعذّر الحفظ', { type: 'err' })) });
     }
     popMenu(e.target.closest('button'), items);
   };
@@ -99,18 +100,10 @@ function render() {
 }
 
 async function moveToStage(t, g, stageId) {
-  const stages = projectStages(g); const s = stages.find(x => x.id === stageId); if (!s) return;
-  await patch(stageMovePatch(t, g, s));
-  if (s.done && t.recurrence && t.recurrence.freq) spawnRecurrence(t);
+  const s = projectStages(g).find(x => x.id === stageId); if (!s || s.id === taskStage(t, g).id) return;
+  try { await setTaskDone(t, !!s.done, stageMovePatch(t, g, s)); } catch (e) { console.error(e); toast('تعذّر الحفظ', { type: 'err' }); }
 }
-export async function spawnRecurrence(t) {
-  const next = nextOccurrence(t.recurrence, t.dueDate || isoDate());
-  if (!next) return;
-  const g = state.goals.find(x => x.id === t.goalId);
-  const first = projectStages(g).find(s => !s.done);
-  await api.createTask({ name: t.name, goalId: t.goalId, dueDate: next, startDate: t.startDate && t.dueDate ? isoDate(addDays(next, -Math.max(0, Math.round((new Date(t.dueDate + 'T00:00:00') - new Date(t.startDate + 'T00:00:00')) / 86400000)))) : null, priority: t.priority || 'medium', notes: t.notes || '', assignedToUid: t.assignedToUid || null, assignedUserIds: t.assignedUserIds || [], tags: t.tags || [], recurrence: t.recurrence, stageId: first ? first.id : null, plannedHours: t.plannedHours || 0, checklist: (t.checklist || []).map(c => ({ ...c, id: uid(), done: false })) });
-  toast(`تم إنشاء التكرار التالي: ${fmtDate(next)}`, { type: 'ok' });
-}
+export { spawnRecurrence };
 
 function renderTab(t, g, can, x) {
   const body = $('tpBody');
@@ -129,6 +122,8 @@ function renderTab(t, g, can, x) {
       <label class="field"><span>محجوبة بـ (تبعيات)</span><div class="tp-people">${(t.blockedBy || []).map(id => { const o = state.tasks.find(z => z.id === id); return o ? `<span class="pill ${o.completed ? 'done' : ''}">${esc(o.name)}${can ? ` <button data-rm-blk="${id}" aria-label="إزالة">×</button>` : ''}</span>` : ''; }).join('')}${can && others.length ? `<select id="tpAddBlk" class="pill-add"><option value="">+ تعتمد على…</option>${others.filter(o => !(t.blockedBy || []).includes(o.id)).map(o => `<option value="${o.id}">${esc(o.name)}</option>`).join('')}</select>` : ''}</div></label>
       <div class="tp-grid">
         <label class="field"><span>التكرار</span><select id="tpRec" ${ro}><option value="">بدون تكرار</option>${Object.entries(RECURRENCE).map(([k, v]) => `<option value="${k}" ${t.recurrence && t.recurrence.freq === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label class="field"><span>تذكير الساعة ${t.remindAt && !t.dueDate ? '(محتاج موعد)' : ''}</span><input type="time" id="tpRemind" value="${t.remindAt || ''}" ${ro}></label>
+        ${t.recurrence && t.recurrence.freq === 'weekly' ? `<div class="field"><span>في أيام</span><div class="days">${[6, 0, 1, 2, 3, 4, 5].map(d => `<button type="button" data-rday="${d}" aria-pressed="${(t.recurrence.days || []).includes(d)}" ${ro}>${['أحد', 'اثنين', 'ثلاثاء', 'أربعاء', 'خميس', 'جمعة', 'سبت'][d]}</button>`).join('')}</div></div>` : ''}
         <label class="field" ${t.recurrence && t.recurrence.freq ? '' : 'hidden'} id="tpRecUntilWrap"><span>حتى تاريخ</span><input type="date" id="tpRecUntil" value="${t.recurrence && t.recurrence.until ? t.recurrence.until : ''}" ${ro}></label>
       </div>
       <label class="field"><span>الوصف</span><textarea id="tpNotes" rows="4" maxlength="2000" ${ro} placeholder="تفاصيل، روابط، ملاحظات…">${esc(t.notes || '')}</textarea></label>
@@ -140,6 +135,8 @@ function renderTab(t, g, can, x) {
     $('tpDue').onchange = e => patch({ dueDate: e.target.value || null });
     $('tpNotes').onchange = e => patch({ notes: e.target.value.trim() });
     $('tpRec').onchange = e => { const f = e.target.value; patch({ recurrence: f ? { freq: f, interval: 1, until: $('tpRecUntil').value || null } : null }); };
+    $('tpRemind').onchange = e => patch({ remindAt: e.target.value || null, ...(e.target.value && !t.dueDate ? { dueDate: isoDate() } : {}) });
+    body.querySelectorAll('[data-rday]').forEach(b => { b.onclick = () => { const d = Number(b.dataset.rday), cur = t.recurrence.days || []; const days = cur.includes(d) ? cur.filter(x => x !== d) : [...cur, d].sort(); const r = { ...t.recurrence, days }; if (!days.length) delete r.days; patch({ recurrence: r }); }; });
     $('tpRecUntil').onchange = e => patch({ recurrence: { ...(t.recurrence || { freq: 'weekly', interval: 1 }), until: e.target.value || null } });
     const au = $('tpAddUser'); if (au) au.onchange = e => { const v = e.target.value; if (!v) return; const list = [...x.assignees, v]; patch({ assignedUserIds: list, assignedToUid: t.assignedToUid || v }); };
     body.querySelectorAll('[data-rm-user]').forEach(b => { b.onclick = () => { const list = x.assignees.filter(u => u !== b.dataset.rmUser); patch({ assignedUserIds: list, assignedToUid: list[0] || null }); }; });
@@ -162,7 +159,7 @@ function renderTab(t, g, can, x) {
     body.innerHTML = `<div class="task-list compact">${x.subs.map(s => `<div class="task ${s.completed ? 'done' : ''} ${PRIORITIES[s.priority || 'medium'].cls}" data-sub="${s.id}"><label class="check"><input type="checkbox" ${s.completed ? 'checked' : ''} data-sub-cb="${s.id}"><span></span></label><div class="task-main"><div class="task-title" data-open-task="${s.id}">${esc(s.name)}</div><div class="task-meta">${s.dueDate ? `<span class="due">${relativeDue(s.dueDate)}</span>` : ''}${s.assignedToUid ? `<span class="who">${avatar(s.assignedToUid, 16)} ${esc(userLabel(s.assignedToUid))}</span>` : ''}</div></div></div>`).join('') || '<p class="muted">لا مهام فرعية.</p>'}</div>
       ${can ? `<form class="quick-add" id="subAdd"><svg class="ic"><use href="#i-plus"/></svg><input type="text" placeholder="مهمة فرعية جديدة… Enter" maxlength="140"><button class="btn btn-sm btn-primary" type="submit">إضافة</button></form>` : ''}`;
     body.querySelectorAll('[data-open-task]').forEach(b => { b.onclick = () => openTask(b.dataset.openTask); });
-    body.querySelectorAll('[data-sub-cb]').forEach(c => { c.onchange = () => { const s = state.tasks.find(z => z.id === c.dataset.subCb); const gg = project(s) || {}; api.updateTask(s.id, { ...completionPatch(gg, c.checked), ...(c.checked ? { completedAt: isDemo() ? Date.now() : window.firebase.firestore.FieldValue.serverTimestamp() } : {}) }); }; });
+    body.querySelectorAll('[data-sub-cb]').forEach(c => { c.onchange = () => { const s = state.tasks.find(z => z.id === c.dataset.subCb); setTaskDone(s, c.checked).catch(() => { c.checked = !c.checked; toast('تعذّر الحفظ', { type: 'err' }); }); }; });
     const f = $('subAdd'); if (f) f.onsubmit = e => { e.preventDefault(); const inp = f.querySelector('input'); const v = inp.value.trim(); if (!v) return; api.createTask({ name: v, goalId: t.goalId, parentId: t.id, dueDate: t.dueDate || null, priority: t.priority || 'medium', assignedToUid: t.assignedToUid || state.user.uid, stageId: (projectStages(g).find(s => !s.done) || {}).id || null, tags: t.tags || [] }); inp.value = ''; };
   }
   if (tab === 'time') {
@@ -218,7 +215,7 @@ function renderChatter() {
   const t = task(); const box = $('tpChatter'); if (!t || !box) return;
   const items = (messages || []).slice().sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt));
   box.innerHTML = `<div class="ch-head"><h3>المحادثة والسجل</h3><span class="hint">${items.length} رسالة</span></div>
-    <div class="ch-list">${messages == null ? '<p class="hint">جارٍ التحميل…</p>' : items.map(m => `<div class="ch-msg ${m.type || 'comment'}">${avatar(m.uid, 28)}<div class="ch-body"><div class="ch-meta"><strong>${esc(m.name || userLabel(m.uid) || m.email || '')}</strong><span class="hint">${fmtDateTime(m.createdAt)}${m.type === 'note' ? ' · ملاحظة داخلية' : ''}</span></div><div class="ch-text">${linkify(esc(m.text || ''))}</div></div></div>`).join('') || '<p class="muted">لا رسائل بعد. ابدأ المحادثة أو سجّل ملاحظة.</p>'}</div>
+    <div class="ch-list">${messages == null ? '<p class="hint">جارٍ التحميل…</p>' : items.map(m => `<div class="ch-msg ${m.type === 'note' ? 'note' : 'comment'}">${avatar(m.uid, 28)}<div class="ch-body"><div class="ch-meta"><strong>${esc(m.name || userLabel(m.uid) || m.email || '')}</strong><span class="hint">${fmtDateTime(m.createdAt)}${m.type === 'note' ? ' · ملاحظة داخلية' : ''}</span></div><div class="ch-text">${linkify(esc(m.text || ''))}</div></div></div>`).join('') || '<p class="muted">لا رسائل بعد. ابدأ المحادثة أو سجّل ملاحظة.</p>'}</div>
     <p class="hint typing" id="chTyping" hidden></p>
     <form class="ch-form" id="chForm"><textarea id="chText" rows="2" placeholder="اكتب تعليقاً… (@اسم للإشارة)" maxlength="2000"></textarea><div class="ch-actions"><label class="switch small"><input type="checkbox" id="chNote"><span>ملاحظة داخلية</span></label><button type="submit" class="btn btn-primary btn-sm">إرسال</button></div></form>`;
   refreshTyping();

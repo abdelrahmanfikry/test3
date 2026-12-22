@@ -3,7 +3,7 @@ import { state, sortTasks, userLabel, canEditGoal, goalProgress, isFavorite, fav
 import { api, isDemo } from './data.js';
 import { esc, fmtDate, relativeDue, isoDate, addDays, uid, PRIORITIES, CATEGORIES, daysFromToday } from './utils.js';
 import { toast, confirmDialog, promptDialog, copyText } from './ui.js';
-import { ensureChart, ensureSortable } from './lib.js';
+import { ensureSortable } from './lib.js';
 import { duplicateProject, exportProject, exportICS } from './backup.js';
 import { deleteGoalWithUndo } from './bulk.js';
 import { projectCost } from './analytics.js';
@@ -14,10 +14,11 @@ import { projectStages, taskStage, stagePatch, projectStats, burndown, newStage,
 import { renderKanban } from './kanban.js';
 import { renderGantt } from './gantt.js';
 import { openTask } from './task-panel.js';
+import { setTaskDone } from './complete.js';
+import { lineChart } from './charts.js';
 
 const $ = (id) => document.getElementById(id);
 const TABS = [['overview', 'نظرة عامة'], ['kanban', 'كانبان'], ['list', 'قائمة'], ['gantt', 'جانت'], ['milestones', 'المعالم'], ['settings', 'الإعدادات']];
-let charts = [];
 let foldedByProject = {};
 
 function avatar(uidX, size = 24) { const u = state.users.find(x => x.uid === uidX); const name = u ? (u.displayName || u.email || '?') : '?'; const hue = [...(uidX || '')].reduce((a, c) => a + c.charCodeAt(0), 0) % 360; return `<span class="avatar" title="${esc(name)}" style="width:${size}px;height:${size}px;background:hsl(${hue} 60% 45%)">${esc(name.trim().slice(0, 1).toUpperCase())}</span>`; }
@@ -39,7 +40,6 @@ export function kanbanCard(t, g) {
 }
 
 export function renderProject(el, id, tab = 'overview') {
-  charts.forEach(c => c.destroy()); charts = [];
   const g = state.goals.find(x => x.id === id);
   if (!g) { el.innerHTML = `<div class="empty"><h3>المشروع غير موجود</h3><a class="btn" href="#goals">رجوع للأهداف</a></div>`; return; }
   const tasks = state.tasks.filter(t => t.goalId === id);
@@ -82,24 +82,19 @@ function renderOverview(body, g, tasks, st, can) {
       <div class="kpi"><span class="kpi-label">متأخرة</span><span class="kpi-value ${st.late ? 'c-danger' : ''}">${st.late}</span></div>
       <div class="kpi"><span class="kpi-label">الساعات</span><span class="kpi-value">${st.spent}<small>/${st.planned || g.plannedHours || '—'}</small></span></div>
       <div class="kpi"><span class="kpi-label">المعالم</span><span class="kpi-value">${st.milestonesDone}<small>/${st.milestones}</small></span></div>
-      ${cost.cost || cost.budget ? `<div class="kpi"><span class="kpi-label">التكلفة${cost.budget ? ' / الميزانية' : ''}</span><span class="kpi-value ${cost.over ? 'c-danger' : ''}">${cost.cost.toLocaleString('ar-EG')}${cost.budget ? `<small>/${cost.budget.toLocaleString('ar-EG')}</small>` : ''}</span>${cost.pct != null ? `<div class="progress"><div class="progress-bar" style="width:${Math.min(100, cost.pct)}%;background:${cost.over ? 'var(--danger)' : cost.pct > 80 ? 'var(--warning)' : 'var(--success)'}"></div></div>` : ''}</div>` : ''}
+      ${cost.cost || cost.budget ? `<div class="kpi"><span class="kpi-label">التكلفة${cost.budget ? ' / الميزانية' : ''}</span><span class="kpi-value ${cost.over ? 'c-danger' : ''}">${cost.cost.toLocaleString('ar-EG-u-nu-latn')}${cost.budget ? `<small>/${cost.budget.toLocaleString('ar-EG-u-nu-latn')}</small>` : ''}</span>${cost.pct != null ? `<div class="progress"><div class="progress-bar" style="width:${Math.min(100, cost.pct)}%;background:${cost.over ? 'var(--danger)' : cost.pct > 80 ? 'var(--warning)' : 'var(--success)'}"></div></div>` : ''}</div>` : ''}
     </div>
-    ${cost.over ? `<div class="alert bad">⚠️ تجاوزت التكلفة الميزانية بـ ${(cost.cost - cost.budget).toLocaleString('ar-EG')} (${cost.pct}%).</div>` : ''}
+    ${cost.over ? `<div class="alert bad">⚠️ تجاوزت التكلفة الميزانية بـ ${(cost.cost - cost.budget).toLocaleString('ar-EG-u-nu-latn')} (${cost.pct}%).</div>` : ''}
     <div class="grid-2">
       <div class="panel"><h2>المهام حسب المرحلة</h2><div class="stage-bars">${st.byStage.map(x => `<div class="sbar"><span class="sbar-name"><i style="background:${x.stage.color}"></i>${esc(x.stage.name)}</span><div class="progress sm"><div class="progress-bar" style="width:${st.total ? (x.count / st.total) * 100 : 0}%;background:${x.stage.color}"></div></div><span class="sbar-n">${x.count}</span></div>`).join('')}</div>
-        <h2 style="margin-top:1rem">Burndown (30 يوم)</h2><div class="chart"><canvas id="ppBurn"></canvas></div></div>
+        <h2 style="margin-top:1rem">المتبقي خلال 30 يوم</h2>${lineChart({ name: 'مهام متبقية', reference: st.total ? { name: 'الإجمالي', value: st.total } : null, points: bd.map(x => ({ label: fmtDate(x.date, { day: 'numeric', month: 'short' }), value: x.remaining })) })}</div>
       <div class="stack">
-        <div class="panel"><div class="panel-head"><h2>المعالم</h2><a href="#project/${g.id}/milestones" class="link">إدارة →</a></div>${ms.length ? ms.map(m => `<div class="ms ${m.done ? 'done' : ''} ${!m.done && m.date && m.date < isoDate() ? 'late' : ''}"><span class="ms-ico">◆</span><div><strong>${esc(m.name)}</strong><div class="hint">${m.date ? relativeDue(m.date) : ''}</div></div></div>`).join('') : '<p class="muted">لا معالم بعد.</p>'}</div>
+        <div class="panel"><div class="panel-head"><h2>المعالم</h2><a href="#project/${g.id}/milestones" class="link">إدارة →</a></div>${ms.length ? ms.map(m => `<div class="ms ${m.done ? 'done' : ''} ${!m.done && m.date && m.date < isoDate() ? 'late' : ''}"><span class="ms-ico">◆</span><div><strong>${esc(m.name)}</strong><div class="hint">${m.date ? (m.done ? fmtDate(m.date) : relativeDue(m.date)) : ''}</div></div></div>`).join('') : '<p class="muted">لا معالم بعد.</p>'}</div>
         <div class="panel"><div class="panel-head"><h2>مهام متأخرة</h2><a href="#project/${g.id}/list" class="link">القائمة →</a></div>${late.length ? late.slice(0, 6).map(t => `<div class="mini-task" data-open="${t.id}"><span class="c-danger">●</span><span>${esc(t.name)}</span><small class="hint">${relativeDue(t.dueDate)}</small></div>`).join('') : '<p class="muted">لا مهام متأخرة 👏</p>'}</div>
         ${g.note ? `<div class="panel"><h2>الوصف</h2><p class="muted">${esc(g.note)}</p></div>` : ''}
       </div>
     </div>`;
   body.querySelectorAll('[data-open]').forEach(b => { b.onclick = () => openTask(b.dataset.open); });
-  ensureChart().then((Chart) => {
-    if (!$('ppBurn')) return;
-    const cs = getComputedStyle(document.documentElement);
-    charts.push(new Chart($('ppBurn'), { type: 'line', data: { labels: bd.map(x => fmtDate(x.date, { day: 'numeric', month: 'short' })), datasets: [{ label: 'مهام متبقية', data: bd.map(x => x.remaining), borderColor: g.color || cs.getPropertyValue('--primary'), backgroundColor: (g.color || '#2563eb') + '22', fill: true, tension: .3, pointRadius: 0 }, { label: 'إجمالي', data: bd.map(x => x.total), borderColor: cs.getPropertyValue('--text-3'), borderDash: [4, 4], pointRadius: 0 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { rtl: true, labels: { color: cs.getPropertyValue('--text-2'), font: { family: 'Cairo' } } } }, scales: { x: { ticks: { color: cs.getPropertyValue('--text-3'), maxTicksLimit: 8 }, grid: { display: false } }, y: { beginAtZero: true, ticks: { color: cs.getPropertyValue('--text-3'), precision: 0 }, grid: { color: cs.getPropertyValue('--border') } } } } }));
-  }).catch(() => {});
 }
 
 function renderKan(body, g, tasks, st, can) {
@@ -110,7 +105,7 @@ function renderKan(body, g, tasks, st, can) {
     foldedByProject[g.id] = renderKanban($('kWrap'), {
       columns: stages, items, colOf: (t) => taskStage(t, g).id, card: (t) => kanbanCard(t, g), folded: foldedByProject[g.id],
       onOpen: openTask,
-      onMove: async (taskId, colId, ids) => { const s = stages.find(x => x.id === colId); const t = state.tasks.find(x => x.id === taskId); if (!s || !t) return; await api.updateTask(taskId, stageMovePatch(t, g, s)); api.reorderTasks(ids).catch(() => {}); },
+      onMove: async (taskId, colId, ids) => { const s = stages.find(x => x.id === colId); const t = state.tasks.find(x => x.id === taskId); if (!s || !t) return; await setTaskDone(t, !!s.done, stageMovePatch(t, g, s)); api.reorderTasks(ids).catch(() => {}); },
       onQuickAdd: (colId, name) => api.createTask({ name, goalId: g.id, stageId: colId, priority: 'medium', assignedToUid: state.user.uid, dueDate: null }),
       onColMenu: can ? (col, btn) => stageMenu(g, col, btn) : null,
     });

@@ -15,13 +15,11 @@ export function loadScript(src) {
 }
 
 const URLS = {
-  sortable: 'https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.0/Sortable.min.js',
-  chart: 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js',
+  sortable: 'vendor/Sortable.min.js',
   storage: 'https://www.gstatic.com/firebasejs/9.23.0/firebase-storage-compat.js',
 };
 
 export function ensureSortable() { return window.Sortable ? Promise.resolve(window.Sortable) : loadScript(URLS.sortable).then(() => window.Sortable); }
-export function ensureChart() { return window.Chart ? Promise.resolve(window.Chart) : loadScript(URLS.chart).then(() => window.Chart); }
 export function ensureStorage() { return (window.firebase && window.firebase.storage) ? Promise.resolve() : loadScript(URLS.storage); }
 
 /** تحميل مسبق هادئ بعد استقرار الصفحة (لا يعطّل التفاعل) */

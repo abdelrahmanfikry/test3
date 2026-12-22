@@ -1,4 +1,5 @@
 // الحالة الواحدة للتطبيق + الاشتراكات + الحسابات المشتقة (تقدّم، إحصائيات، سلاسل).
+import { isHabit, habitRate } from './habits.js';
 import { toMillis, daysFromToday, isoDate, PRIORITIES } from './utils.js';
 
 export const state = {
@@ -29,6 +30,8 @@ function loadPrefs() {
   const d = { theme: 'auto', notify: false, compact: false, density: 'normal', accent: 'blue', fontSize: 'normal', weekStart: 6, home: 'dashboard', focusMin: 25, breakMin: 5, calView: 'month', lang: 'ar', weeklyDigest: false, autoBackup: false, skin: 'odoo' };
   try { return { ...d, ...JSON.parse(localStorage.getItem('goals.prefs') || '{}') }; } catch { return d; }
 }
+/** الشكل: كراسة (الافتراضي) أو odoo أو classic. اللي كان مختار الكلاسيكي يفضل عليه. */
+export const lookOf = (p) => (['daftar', 'odoo', 'classic'].includes(p.look) ? p.look : p.skin === 'classic' ? 'classic' : 'daftar');
 export function setPref(k, v) { state.prefs[k] = v; try { localStorage.setItem('goals.prefs', JSON.stringify(state.prefs)); } catch { /* ignore */ } notify('prefs'); }
 
 // ---------- مشتقات ----------
@@ -46,17 +49,22 @@ export function goalTasks(goalId) { return tasksByGoal().get(goalId) || []; }
 /** هل المهمة مكلّف بها المستخدم الحالي */
 export function isMine(t) { const me = state.user && state.user.uid; return !!me && (t.assignedToUid === me || (t.assignedUserIds || []).includes(me)); }
 
+/** شغلي أنا: مكلّف بيه، أو أنا أنشأته ومش متكلّف بيه حد (وليس من مشروع لا أراه) */
+export function isMyWork(t) { if (!state.goals.some(g => g.id === t.goalId && !g.template)) return false; return isMine(t) || (!t.assignedToUid && !(t.assignedUserIds || []).length && !!state.user && t.createdBy === state.user.uid); }
+
 export function favorites() { return (state.profile && state.profile.favorites) || []; }
 export function isFavorite(goalId) { return favorites().includes(goalId); }
 
 export function goalProgress(goal) {
   const ts = goalTasks(goal.id);
+  if (isHabit(goal)) return habitRate(goal, undefined, Number(state.prefs.weekStart) === 1 ? 1 : 6);
   if (!ts.length) return goal.progress || 0;
   return Math.round((ts.filter(t => t.completed).length / ts.length) * 100);
 }
 
 export function goalStatus(goal) {
   if (goal.archived) return 'archived';
+  if (isHabit(goal)) { const n = daysFromToday(goal.endDate); return n != null && n < 0 ? 'done' : 'active'; }
   const p = goalProgress(goal);
   if (p === 100 && goalTasks(goal.id).length) return 'done';
   const n = daysFromToday(goal.endDate);
@@ -100,7 +108,7 @@ export function stats() {
     goals: goals.length, completedGoals: completedGoals.length,
     tasks: tasks.length, done: done.length, overdue: overdue.length, today: today.length,
     rate: tasks.length ? Math.round((done.length / tasks.length) * 100) : 0,
-    streak: streak(done),
+    streak: streak(done.filter(isMyWork)),
     doneThisWeek: done.filter(t => { const d = daysFromToday(isoDate(new Date(toMillis(t.completedAt || t.updatedAt)))); return d != null && d > -7; }).length,
   };
 }
@@ -119,7 +127,7 @@ export function userLabel(uid) {
   if (!uid) return '';
   if (state.user && uid === state.user.uid) return 'أنا';
   const u = state.users.find(x => x.uid === uid);
-  return u ? (u.displayName || u.email || uid) : uid.slice(0, 6);
+  return u ? (u.displayName || u.email || uid) : String(uid).slice(0, 6);
 }
 
 export function canEditGoal(goal) {
@@ -131,5 +139,5 @@ export function canEditTask(task) {
   if (state.isAdmin) return true;
   if (!state.user) return false;
   const g = state.goals.find(x => x.id === task.goalId);
-  return task.createdBy === state.user.uid || task.assignedToUid === state.user.uid || (g && g.createdBy === state.user.uid);
+  return task.createdBy === state.user.uid || task.assignedToUid === state.user.uid || (task.assignedUserIds || []).includes(state.user.uid) || (g && g.createdBy === state.user.uid);
 }

@@ -1,5 +1,5 @@
 // نقطة الدخول: الدخول، التنقل، المظهر، الاختصارات، التنبيهات، الإشعارات، التركيز، التحديثات، الاتصال.
-import { state, subscribe, setPref, stats, taskBucket, favorites } from './store.js';
+import { state, subscribe, setPref, stats, taskBucket, favorites, isMyWork, lookOf } from './store.js';
 import { init as initData, api, enterDemo, isDemo } from './data.js';
 import { toast, bindModalBasics, openModal } from './ui.js';
 import * as V from './views.js';
@@ -14,7 +14,8 @@ import { initPalette, openPalette } from './palette.js';
 import { initSwipe } from './gestures.js';
 import { prefetchLibs } from './lib.js';
 import { bulk, toggleBulk } from './bulk.js';
-import { esc, isoDate } from './utils.js';
+import { esc, isoDate, inQuietHours } from './utils.js';
+import { initExtras } from './extras.js';
 import { openToday, refreshToday, isTodayOpen } from './today.js';
 import { startPresence, setPresence } from './presence.js';
 import { refreshProjectPresence } from './project-page.js';
@@ -23,8 +24,10 @@ import { applyLang, translateTree, t as tr } from './i18n.js';
 import { maybeAutoDigest } from './digest.js';
 import { autoBackup } from './backup.js';
 import { initMonitor } from './monitor.js';
+import { sysNotify } from './sysnotify.js';
+import { startReminders } from './reminders.js';
 
-const APP_VERSION = '5.0';
+const APP_VERSION = '7.0';
 const $ = (id) => document.getElementById(id);
 const VIEWS = { dashboard: ['لوحة التحكم', V.renderDashboard], goals: ['المشاريع', V.renderGoals], tasks: ['المهام', V.renderTasks], calendar: ['التقويم', V.renderCalendar], activities: ['الأنشطة', renderActivities], reports: ['التقارير', V.renderReports], team: ['الفريق', V.renderTeam], activity: ['سجل النشاط', V.renderActivity], trash: ['سلة المحذوفات', renderTrash], settings: ['الإعدادات', V.renderSettings], project: ['المشروع', null] };
 let current = 'dashboard';
@@ -38,7 +41,7 @@ function applyTheme() {
   if (th === 'auto') th = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   const h = document.documentElement;
   h.setAttribute('data-theme', th);
-  h.setAttribute('data-skin', state.prefs.skin === 'classic' ? 'classic' : 'odoo');
+  const look = lookOf(state.prefs); h.setAttribute('data-skin', look === 'classic' ? 'classic' : 'odoo'); if (look === 'daftar') h.setAttribute('data-look', 'daftar'); else h.removeAttribute('data-look');
   if (state.prefs.accent && state.prefs.accent !== 'blue') h.setAttribute('data-accent', state.prefs.accent); else h.removeAttribute('data-accent');
   if (state.prefs.fontSize && state.prefs.fontSize !== 'normal') h.setAttribute('data-font', state.prefs.fontSize); else h.removeAttribute('data-font');
   document.body.classList.toggle('compact', !!state.prefs.compact);
@@ -180,6 +183,8 @@ function showApp(user) {
     handleShareTarget();
     route();
     setTimeout(checkNotifications, 2500);
+    initExtras();
+    startReminders();
     startPresence();
     setTimeout(() => { maybeAutoDigest(); autoBackup().catch(() => {}); }, 6000);
     try { if (localStorage.getItem('goals.seenVersion') !== APP_VERSION) { localStorage.setItem('goals.seenVersion', APP_VERSION); setTimeout(() => openModal('whatsNewModal'), 900); } } catch { /* ignore */ }
@@ -199,12 +204,14 @@ function handleShareTarget() {
 // ================= تنبيهات المتصفح =================
 function checkNotifications() {
   if (!state.prefs.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
+  // التذكير اليومي بوقت محدد (لو مفعّل) بيقوم بنفس الدور، وساعات الهدوء بتأجّل الإشعار لما تفتح بعدها
+  if (state.prefs.dailyRemindOn || inQuietHours(new Date(), state.prefs)) return;
   const key = 'goals.notified.' + isoDate();
   if (localStorage.getItem(key)) return;
-  const open = state.tasks.filter(t => !t.completed);
+  const open = state.tasks.filter(t => !t.completed && isMyWork(t));
   const today = open.filter(t => taskBucket(t) === 'today'), late = open.filter(t => taskBucket(t) === 'overdue');
   if (!today.length && !late.length) return;
-  try { new Notification('سجل أهدافي', { body: `${today.length ? `${today.length} مهمة مستحقة اليوم` : ''}${today.length && late.length ? ' · ' : ''}${late.length ? `${late.length} متأخرة` : ''}`, icon: 'icons/icon-192.png' }); localStorage.setItem(key, '1'); } catch { /* ignore */ }
+  sysNotify('سجل أهدافي', { body: `${today.length ? `${today.length} مهمة مستحقة اليوم` : ''}${today.length && late.length ? ' · ' : ''}${late.length ? `${late.length} متأخرة` : ''}`, tag: key }); try { localStorage.setItem(key, '1'); } catch { /* ignore */ }
 }
 
 // ================= الاتصال والتحديثات =================
@@ -231,6 +238,7 @@ function bind() {
   $('moreMenuBtn').onclick = (e) => { e.stopPropagation(); const m = $('moreMenu'); m.hidden = !m.hidden; $('userMenu').hidden = true; };
   $('userMenuBtn').onclick = (e) => { e.stopPropagation(); const m = $('userMenu'); m.hidden = !m.hidden; $('moreMenu').hidden = true; };
   $('userMenu').querySelectorAll('a').forEach(a => { a.onclick = () => { $('userMenu').hidden = true; }; });
+  $('userChat').onclick = () => { $('userMenu').hidden = true; if ($('chatWin').hidden) $('chatFab').click(); };
   $('userShortcuts').onclick = () => { $('userMenu').hidden = true; openModal('shortcutsModal'); };
   $('userSignOut').onclick = () => { $('userMenu').hidden = true; api.signOut(); };
   $('sidebar').addEventListener('click', (e) => { if (e.target.closest('a')) $('sidebar').classList.remove('open'); });

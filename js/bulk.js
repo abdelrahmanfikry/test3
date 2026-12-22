@@ -1,9 +1,10 @@
 // التحديد المتعدد والإجراءات الجماعية على المهام + قائمة التأجيل السريع (Snooze).
 import { state } from './store.js';
-import { api, isDemo } from './data.js';
+import { api } from './data.js';
+import { setTaskDone } from './complete.js';
 import { isoDate, addDays, PRIORITIES } from './utils.js';
 import { toast, confirmDialog, popMenu } from './ui.js';
-import { completionPatch, projectStages, firstOpenStage, stagePatch } from './model.js';
+import { projectStages, firstOpenStage, stagePatch } from './model.js';
 
 export const bulk = { on: false, ids: new Set() };
 let bar = null, rerenderFn = null;
@@ -18,7 +19,6 @@ export function bindBulk(root, rerender) {
 }
 
 function removeBar() { if (bar) { bar.remove(); bar = null; } }
-function nowTs() { return isDemo() ? Date.now() : window.firebase.firestore.FieldValue.serverTimestamp(); }
 function selected() { return [...bulk.ids].map(id => state.tasks.find(t => t.id === id)).filter(Boolean); }
 
 async function applyEach(fn, msg) {
@@ -47,7 +47,7 @@ function updateBar() {
       const act = b.dataset.b;
       if (act === 'cancel') { bulk.on = false; bulk.ids.clear(); removeBar(); if (rerenderFn) rerenderFn(); return; }
       if (act === 'all') { document.querySelectorAll('#view [data-sel]').forEach(cb => { cb.checked = true; bulk.ids.add(cb.dataset.sel); }); updateBar(); return; }
-      if (act === 'done') { await applyEach(t => { const g = state.goals.find(x => x.id === t.goalId); const p = completionPatch(g, true); p.completedAt = nowTs(); return api.updateTask(t.id, p); }, 'تم إنجاز المهام'); return; }
+      if (act === 'done') { await applyEach(t => (t.completed ? null : setTaskDone(t, true)), 'تم إنجاز المهام'); return; }
       if (act === 'priority') { popMenu(b, Object.entries(PRIORITIES).map(([k, v]) => ({ label: v.label, run: () => applyEach(t => api.updateTask(t.id, { priority: k }), 'تم تغيير الأولوية') })), { above: true }); return; }
       if (act === 'due') { popMenu(b, [['اليوم', 0], ['غداً', 1], ['بعد 3 أيام', 3], ['بعد أسبوع', 7]].map(([l, d]) => ({ label: l, run: () => applyEach(t => api.updateTask(t.id, { dueDate: isoDate(addDays(new Date(), d)) }), 'تم تحديد الموعد') })).concat([{ label: 'بدون موعد', run: () => applyEach(t => api.updateTask(t.id, { dueDate: null }), 'أُزيل الموعد') }]), { above: true }); return; }
       if (act === 'assignee') { popMenu(b, [{ label: 'بدون مكلّف', run: () => applyEach(t => api.updateTask(t.id, { assignedToUid: null, assignedUserIds: [] }), 'أُزيل التكليف') }, ...state.users.map(u => ({ label: u.displayName || u.email, run: () => applyEach(t => api.updateTask(t.id, { assignedToUid: u.uid, assignedUserIds: [u.uid] }), 'تم التكليف') }))], { above: true }); return; }
@@ -68,8 +68,9 @@ export function snoozeMenu(t, anchor) {
 /** حذف مهمة مع إمكانية التراجع */
 export async function deleteTaskWithUndo(t) {
   if (!(await confirmDialog(`نقل المهمة «${t.name}» إلى سلة المحذوفات؟`, { okLabel: 'حذف', danger: true }))) return false;
-  await api.deleteTask(t.id);
-  toast('نُقلت إلى سلة المحذوفات', { action: 'تراجع', onAction: () => api.restoreTask(t.id).then(() => toast('تمت الاستعادة', { type: 'ok' })), ms: 6000 });
+  const ids = [t.id, ...state.tasks.filter(x => x.parentId === t.id).map(x => x.id)]; // المهام الفرعية تروح مع الأم وترجع معاها
+  try { for (const id of ids) await api.deleteTask(id); } catch (e) { console.error(e); toast('تعذّر الحذف — قد لا تملك الصلاحية', { type: 'err' }); return false; }
+  toast('نُقلت إلى سلة المحذوفات', { action: 'تراجع', onAction: () => Promise.all(ids.map(id => api.restoreTask(id))).then(() => toast('تمت الاستعادة', { type: 'ok' })), ms: 6000 });
   return true;
 }
 export async function deleteGoalWithUndo(g, taskCount) {

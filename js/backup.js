@@ -48,6 +48,7 @@ export async function importJSON(file) {
       const d = { ...t }; STRIP_TASK.forEach(k => delete d[k]);
       d.id = tmap.get(t.id); d.goalId = gmap.get(t.goalId); d.name = d.name || 'مهمة';
       d.parentId = t.parentId && tmap.has(t.parentId) ? tmap.get(t.parentId) : null;
+      if (t.repeatOf) d.repeatOf = tmap.get(t.repeatOf) || null;
       d.blockedBy = (t.blockedBy || []).map(b => tmap.get(b)).filter(Boolean);
       d.assignedToUid = t.assignedToUid && state.users.some(u => u.uid === t.assignedToUid) ? t.assignedToUid : me;
       d.assignedUserIds = (t.assignedUserIds || []).filter(u => state.users.some(x => x.uid === u)); if (!d.assignedUserIds.length) d.assignedUserIds = [d.assignedToUid];
@@ -80,10 +81,11 @@ export function exportICS(tasks, name = 'goals') {
   const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//goals//سجل أهدافي//AR', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:سجل أهدافي'];
   for (const t of tasks.filter(x => x.dueDate)) {
     const g = state.goals.find(x => x.id === t.goalId);
-    lines.push('BEGIN:VEVENT', `UID:${t.id}@goals.app`, `DTSTAMP:${stamp}`, `DTSTART;VALUE=DATE:${d8(t.dueDate)}`, `DTEND;VALUE=DATE:${d8(isoDate(addDays(t.dueDate, 1)))}`, `SUMMARY:${escI((t.completed ? '✓ ' : '') + t.name)}`, `DESCRIPTION:${escI((g ? g.name + '\n' : '') + (t.notes || ''))}`, `STATUS:${t.completed ? 'COMPLETED' : 'CONFIRMED'}`, 'END:VEVENT');
+    lines.push('BEGIN:VEVENT', `UID:${t.id}@goals.app`, `DTSTAMP:${stamp}`, ...(t.remindAt ? [`DTSTART:${d8(t.dueDate)}T${t.remindAt.replace(':', '')}00`, 'DURATION:PT30M'] : [`DTSTART;VALUE=DATE:${d8(t.dueDate)}`, `DTEND;VALUE=DATE:${d8(isoDate(addDays(t.dueDate, 1)))}`]), `SUMMARY:${escI((t.completed ? '✓ ' : '') + t.name)}`, `DESCRIPTION:${escI((g ? g.name + '\n' : '') + (t.notes || ''))}`, 'STATUS:CONFIRMED', ...(t.remindAt && !t.completed ? ['BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${escI(t.name)}`, 'TRIGGER:PT0M', 'END:VALARM'] : []), 'END:VEVENT');
   }
   lines.push('END:VCALENDAR');
-  download(`${name}-${isoDate()}.ics`, lines.join('\r\n'), 'text/calendar;charset=utf-8');
+  const fold = (l) => { const e = new TextEncoder(); let out = '', n = 0; for (const c of l) { const b = e.encode(c).length; if (n + b > 73) { out += '\r\n '; n = 1; } out += c; n += b; } return out; }; // الحد 75 بايت للسطر، والعربي حرفه بايتين
+  download(`${name}-${isoDate()}.ics`, lines.map(fold).join('\r\n'), 'text/calendar;charset=utf-8');
 }
 
 const AUTO_KEY = 'goals.autoBackupWeek';

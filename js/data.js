@@ -1,7 +1,8 @@
 // طبقة البيانات: Firebase (نفس مشروع النسخة القديمة ونفس المجموعات) أو وضع تجريبي محلي.
 // المجموعات: userProfiles, goals, tasks, activity, mail (Trigger Email extension).
 import { state, notify } from './store.js';
-import { uid, isoDate, addDays, toMillis } from './utils.js';
+import { uid, isoDate, addDays, toMillis, esc } from './utils.js';
+import { cleanGoal, cleanTask, cleanUser, cleanTemplate, cleanList } from './sanitize.js';
 import { ensureStorage } from './lib.js';
 
 const FIREBASE_CONFIG = {
@@ -94,44 +95,70 @@ const fb = {
     state.loading = true; notify('loading');
     const onErr = (label) => (e) => { console.error(label, e); state.loading = false; notify('error'); };
     // عدّاد الكتابات غير المرفوعة بعد (أوفلاين): نستمع لتغيّرات البيانات الوصفية دون إعادة رسم كاملة
-    const pendingOf = (s) => { const n = s.docs.filter(d => d.metadata.hasPendingWrites).length; if (n !== state.pending) { state.pending = n; notify('pending'); } };
-    const onTasks = (s) => { pendingOf(s); if (!s.docChanges().length && state.tasks.length) return; splitTasks(s.docs.map(d => ({ id: d.id, ...d.data() }))); notify('tasks'); };
+    const pendingOf = (s) => setPending(s.docs.filter(d => d.metadata.hasPendingWrites).length);
     if (state.isAdmin) {
-      unsub.push(db.collection('goals').orderBy('createdAt', 'desc').onSnapshot(s => { state.goals = splitGoals(s.docs.map(d => ({ id: d.id, ...d.data() }))); state.loading = false; notify('goals'); }, onErr('goals')));
+      const onTasks = (s) => { pendingOf(s); if (!s.docChanges().length && state.tasks.length) return; splitTasks(cleanList(s.docs.map(d => ({ ...d.data(), id: d.id })), cleanTask)); notify('tasks'); };
+      unsub.push(db.collection('goals').orderBy('createdAt', 'desc').onSnapshot(s => { state.goals = splitGoals(cleanList(s.docs.map(d => ({ ...d.data(), id: d.id })), cleanGoal)); state.loading = false; notify('goals'); }, onErr('goals')));
       unsub.push(db.collection('tasks').orderBy('createdAt', 'desc').onSnapshot({ includeMetadataChanges: true }, onTasks, onErr('tasks')));
-    } else {
-      let assigned = {}, pub = {};
-      const merge = () => {
-        const m = new Map();
-        Object.values(pub).forEach(g => { if (!(g.blockedUserIds || []).includes(u.uid)) m.set(g.id, g); });
-        Object.values(assigned).forEach(g => m.set(g.id, g));
-        state.goals = splitGoals([...m.values()].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)));
-        state.loading = false; notify('goals');
-      };
-      unsub.push(db.collection('goals').where('assignedUserIds', 'array-contains', u.uid).onSnapshot(s => { assigned = {}; s.forEach(d => { assigned[d.id] = { id: d.id, ...d.data() }; }); merge(); }, onErr('goals-assigned')));
-      unsub.push(db.collection('goals').where('visibility', '==', 'public').onSnapshot(s => { pub = {}; s.forEach(d => { pub[d.id] = { id: d.id, ...d.data() }; }); merge(); }, onErr('goals-public')));
-      unsub.push(db.collection('tasks').orderBy('createdAt', 'desc').onSnapshot({ includeMetadataChanges: true }, onTasks, onErr('tasks')));
-    }
+    } else fb.attachMember(u, onErr);
     // إشعاراتي على السيرفر (تُقرأ من كل الأجهزة)
     unsub.push(db.collection('notifications').where('to', '==', u.uid).onSnapshot(s => {
-      const list = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+      const list = s.docs.map(d => ({ ...d.data(), id: d.id })).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
       state.notifications = list.slice(0, 80);
       document.dispatchEvent(new CustomEvent('goals:notifications', { detail: list }));
       notify('notifications');
       if (!notifCleaned) { notifCleaned = true; const cutoff = Date.now() - TRASH_MS; const old = list.filter(n => n.read && toMillis(n.createdAt) && toMillis(n.createdAt) < cutoff).slice(0, 200); if (old.length) { const b = db.batch(); old.forEach(n => b.delete(db.collection('notifications').doc(n.id))); b.commit().catch(() => {}); } }
     }, e => console.warn('notifications', e)));
     // الحضور المباشر وقوالب المهام (مجموعات صغيرة)
-    unsub.push(db.collection('presence').onSnapshot(s => { state.presence = s.docs.map(d => ({ uid: d.id, ...d.data() })); notify('presence'); }, () => {}));
-    unsub.push(db.collection('taskTemplates').orderBy('createdAt', 'desc').onSnapshot(s => { state.taskTemplates = s.docs.map(d => ({ id: d.id, ...d.data() })); notify('templates'); }, () => {}));
+    unsub.push(db.collection('presence').onSnapshot(s => { state.presence = s.docs.map(d => ({ ...d.data(), uid: d.id })); notify('presence'); }, () => {}));
+    unsub.push(db.collection('taskTemplates').orderBy('createdAt', 'desc').onSnapshot(s => { state.taskTemplates = cleanList(s.docs.map(d => ({ ...d.data(), id: d.id })), cleanTemplate); notify('templates'); }, () => {}));
     // البروفايلات: للأدمن الكل، ولغيره نحمّل عند الحاجة
     fb.loadUsers().catch(() => {});
     // تنظيف سلة المحذوفات (أقدم من 30 يوماً) بعد استقرار البيانات
     purgeTimer = setTimeout(() => fb.autoPurge().catch(() => {}), 10000);
   },
+  /**
+   * عضو غير مشرف: بنقرأ مشاريعه (مكلّف بها، أنشأها، أو عامة) ومهام كل مشروع منها بس — مش كل مهام كل الناس.
+   * ده بيقلّل القراءات، وبيخلّي قواعد Firestore تقدر تمنع قراءة مهام المشاريع الخاصة. شغّال مع القواعد القديمة والجديدة.
+   */
+  attachMember(u, onErr) {
+    const goalSets = {}, taskSets = new Map(), pend = new Map(), live = new Map();
+    let taskTimer = null;
+    const publish = () => {
+      clearTimeout(taskTimer);
+      taskTimer = setTimeout(() => {
+        const m = new Map(); for (const set of taskSets.values()) for (const t of set) m.set(t.id, t);
+        splitTasks([...m.values()].sort((a, b) => (toMillis(b.createdAt) || Infinity) - (toMillis(a.createdAt) || Infinity)));
+        notify('tasks');
+      }, 25);
+    };
+    const watch = (key, q) => {
+      let off = () => {};
+      off = q.onSnapshot({ includeMetadataChanges: true }, s => {
+        pend.set(key, s.docs.filter(d => d.metadata.hasPendingWrites).length); setPending([...pend.values()].reduce((a, b) => a + b, 0));
+        if (!s.docChanges().length && taskSets.has(key)) return;
+        taskSets.set(key, cleanList(s.docs.map(d => ({ ...d.data(), id: d.id })), cleanTask)); publish();
+      }, e => { console.warn('tasks ' + key, e); live.delete(key); taskSets.delete(key); pend.delete(key); publish(); });
+      live.set(key, off);
+    };
+    const merge = () => {
+      const m = new Map();
+      for (const [name, set] of Object.entries(goalSets)) for (const g of set) if (name !== 'public' || !(g.blockedUserIds || []).includes(u.uid)) m.set(g.id, g);
+      const all = [...m.values()].sort((a, b) => (toMillis(b.createdAt) || Infinity) - (toMillis(a.createdAt) || Infinity));
+      state.goals = splitGoals(all); state.loading = false; notify('goals');
+      for (const g of all) if (!live.has('g:' + g.id)) watch('g:' + g.id, db.collection('tasks').where('goalId', '==', g.id));
+      for (const [key, off] of [...live]) if (key.startsWith('g:') && !m.has(key.slice(2))) { off(); live.delete(key); taskSets.delete(key); pend.delete(key); publish(); }
+    };
+    const goals = (name, q) => unsub.push(q.onSnapshot(s => { goalSets[name] = cleanList(s.docs.map(d => ({ ...d.data(), id: d.id })), cleanGoal); merge(); }, onErr('goals-' + name)));
+    goals('assigned', db.collection('goals').where('assignedUserIds', 'array-contains', u.uid));
+    goals('mine', db.collection('goals').where('createdBy', '==', u.uid));
+    goals('public', db.collection('goals').where('visibility', '==', 'public'));
+    unsub.push(() => { clearTimeout(taskTimer); for (const off of live.values()) off(); live.clear(); });
+  },
   async loadUsers() {
     try {
       const s = await db.collection('userProfiles').orderBy('email').get();
-      const list = s.docs.map(d => ({ uid: d.id, ...d.data() }));
+      const list = cleanList(s.docs.map(d => ({ ...d.data(), uid: d.id })), cleanUser);
       const sig = list.map(u => `${u.uid}|${u.role}|${u.displayName || ''}|${u.photoURL || ''}|${toMillis(u.lastSeen)}|${JSON.stringify(u.favorites || [])}|${u.hourlyRate || 0}|${u.weeklyCapacity || 0}`).join(';');
       state.users = list;
       // لا نُشعر المشتركين إلا إذا تغيّر شيء فعلاً (يمنع حلقة إعادة رسم صفحة الفريق)
@@ -142,7 +169,7 @@ const fb = {
   async loadActivity(limit = 100) {
     let q = db.collection('activity').orderBy('createdAt', 'desc').limit(limit);
     if (!state.isAdmin) q = db.collection('activity').where('actorUid', '==', state.user.uid).orderBy('createdAt', 'desc').limit(limit);
-    try { const s = await q.get(); state.activity = s.docs.map(d => ({ id: d.id, ...d.data() })); }
+    try { const s = await q.get(); state.activity = s.docs.map(d => ({ ...d.data(), id: d.id })); }
     catch (e) { console.warn('activity', e); state.activity = []; }
     notify('activity');
     return state.activity;
@@ -154,36 +181,36 @@ const fb = {
     const doc = { ...g, progress: 0, createdBy: u.uid, createdByEmail: u.email || '', createdAt: FV.serverTimestamp(), updatedAt: FV.serverTimestamp(), assignedUserIds: g.assignedUserIds || [u.uid], visibility: g.visibility || 'private', visibilityMode: g.visibilityMode || 'private', blockedUserIds: g.blockedUserIds || [], archived: false };
     const ref = await db.collection('goals').add(doc);
     fb.log('create', 'goal', ref.id, { name: g.name });
-    fb.mailGoalUsers(doc.assignedUserIds, 'هدف جديد', `<h3>تم إنشاء هدف جديد</h3><p><strong>${g.name}</strong></p><p>${g.startDate} → ${g.endDate}</p>`);
+    fb.mailGoalUsers(doc.assignedUserIds, 'هدف جديد', `<h3>تم إنشاء هدف جديد</h3><p><strong>${esc(g.name)}</strong></p><p>${esc(g.startDate)} → ${esc(g.endDate)}</p>`);
     return ref.id;
   },
   async updateGoal(id, patch) {
     await db.collection('goals').doc(id).update({ ...patch, updatedAt: FV.serverTimestamp() });
     fb.log('update', 'goal', id, patch);
   },
-  /** حذف ناعم: ينقل المشروع ومهامه إلى سلة المحذوفات */
+  /** حذف ناعم: ينقل المشروع ومهامه إلى سلة المحذوفات، ويوقف رابط المشاركة لو موجود */
   async deleteGoal(id) {
     const s = await db.collection('tasks').where('goalId', '==', id).get();
-    const batch = db.batch();
-    s.forEach(d => { if (!d.data().deleted) batch.update(d.ref, { deleted: true, deletedAt: FV.serverTimestamp(), deletedWithGoal: id }); });
-    batch.update(db.collection('goals').doc(id), { deleted: true, deletedAt: FV.serverTimestamp(), deletedBy: state.user.uid, updatedAt: FV.serverTimestamp() });
-    await batch.commit();
+    const g = state.goals.find(x => x.id === id);
+    await commitAll([
+      ...s.docs.filter(d => !d.data().deleted).map(d => b => b.update(d.ref, { deleted: true, deletedAt: FV.serverTimestamp(), deletedWithGoal: id })),
+      b => b.update(db.collection('goals').doc(id), { deleted: true, deletedAt: FV.serverTimestamp(), deletedBy: state.user.uid, updatedAt: FV.serverTimestamp(), ...(g && g.shareToken ? { shareToken: null } : {}) }),
+    ]);
+    if (g && g.shareToken) await fb.deleteShare(g.shareToken).catch(e => console.warn('share', e));
     fb.log('delete', 'goal', id, {});
   },
   async restoreGoal(id) {
     const s = await db.collection('tasks').where('goalId', '==', id).get();
-    const batch = db.batch();
-    s.forEach(d => { if (d.data().deletedWithGoal === id) batch.update(d.ref, { deleted: false, deletedAt: null, deletedWithGoal: null }); });
-    batch.update(db.collection('goals').doc(id), { deleted: false, deletedAt: null, deletedBy: null, updatedAt: FV.serverTimestamp() });
-    await batch.commit();
+    await commitAll([
+      ...s.docs.filter(d => d.data().deletedWithGoal === id).map(d => b => b.update(d.ref, { deleted: false, deletedAt: null, deletedWithGoal: null })),
+      b => b.update(db.collection('goals').doc(id), { deleted: false, deletedAt: null, deletedBy: null, updatedAt: FV.serverTimestamp() }),
+    ]);
     fb.log('update', 'goal', id, { restored: true });
   },
   async purgeGoal(id) {
     const s = await db.collection('tasks').where('goalId', '==', id).get();
-    const batch = db.batch();
-    s.forEach(d => batch.delete(d.ref));
-    batch.delete(db.collection('goals').doc(id));
-    await batch.commit();
+    // المشروع آخر واحد: القواعد بتتأكد من صاحب المشروع وهي بتمسح مهامه
+    await commitAll([...s.docs.map(d => b => b.delete(d.ref)), b => b.delete(db.collection('goals').doc(id))]);
     fb.log('delete', 'goal', id, { purged: true });
   },
   async createTask(t) {
@@ -193,7 +220,7 @@ const fb = {
     const ref = await db.collection('tasks').add(doc);
     fb.log('create', 'task', ref.id, { name: t.name, goalId: t.goalId });
     fb.syncProgress(t.goalId);
-    if (doc.assignedToEmail && doc.assignedToUid !== u.uid) fb.mail([doc.assignedToEmail], 'تم تعيين مهمة لك', `<h3>مهمة جديدة</h3><p><strong>${t.name}</strong></p>${t.dueDate ? `<p>الموعد: ${t.dueDate}</p>` : ''}`);
+    if (doc.assignedToEmail && doc.assignedToUid !== u.uid) fb.mail([doc.assignedToEmail], 'تم تعيين مهمة لك', `<h3>مهمة جديدة</h3><p><strong>${esc(t.name)}</strong></p>${t.dueDate ? `<p>الموعد: ${esc(t.dueDate)}</p>` : ''}`);
     fb.pushNotifications(notifPayloads('assigned', { task: { ...doc, id: ref.id }, uids: [...new Set([...(doc.assignedUserIds || []), doc.assignedToUid].filter(Boolean))] }));
     return ref.id;
   },
@@ -208,7 +235,7 @@ const fb = {
       const was = new Set([...(before.assignedUserIds || []), before.assignedToUid].filter(Boolean));
       const now = [...new Set([...(after.assignedUserIds || []), after.assignedToUid].filter(Boolean))].filter(x => !was.has(x));
       if (now.length) fb.pushNotifications(notifPayloads('assigned', { task: after, uids: now }));
-      if (patch.completed === true && !before.completed) fb.pushNotifications(notifPayloads('done', { task: after }));
+      if (patch.completed === true && !before.completed) { fb.pushNotifications(notifPayloads('done', { task: after })); fb.mailDone(before); }
       else if (patch.stageId && patch.stageId !== before.stageId) { const g = state.goals.find(x => x.id === after.goalId); const s = g && (g.stages || []).find(x => x.id === patch.stageId); if (s) fb.pushNotifications(notifPayloads('stage', { task: after, stageName: s.name })); }
     }
   },
@@ -219,26 +246,30 @@ const fb = {
     if (t) {
       fb.syncProgress(t.goalId);
       if (completed) {
-        const g = state.goals.find(x => x.id === t.goalId);
-        const to = new Set([g && g.createdBy, t.assignedToUid].filter(Boolean).filter(x => x !== state.user.uid));
-        const emails = state.users.filter(x => to.has(x.uid)).map(x => x.email).filter(Boolean);
-        fb.mail(emails, 'تم إنجاز مهمة', `<h3>تم إنجاز مهمة</h3><p><strong>${t.name}</strong></p>`);
+        fb.mailDone(t);
         fb.pushNotifications(notifPayloads('done', { task: t }));
       }
     }
   },
+  mailDone(t) {
+    const g = state.goals.find(x => x.id === t.goalId);
+    const to = new Set([g && g.createdBy, t.assignedToUid].filter(x => x && x !== state.user.uid));
+    fb.mail(state.users.filter(x => to.has(x.uid)).map(x => x.email), 'تم إنجاز مهمة', `<h3>تم إنجاز مهمة</h3><p><strong>${esc(t.name)}</strong></p>`);
+  },
+  /** تسجيل مرّة في هدف متكرر: كتابة واحدة على حقل يوم واحد بدون سجل نشاط */
+  async logHabit(goalId, iso, count) { await db.collection('goals').doc(goalId).update({ [`habitLog.${iso}`]: count > 0 ? count : FV.delete(), updatedAt: FV.serverTimestamp() }); },
   // ----- إشعارات السيرفر، الحضور، القوالب، المشاركة، الفريق، النسخ الاحتياطي -----
   pushNotifications(list) {
     for (const n of list) db.collection('notifications').add({ ...n, by: state.user.uid, byName: actorName(), read: false, createdAt: FV.serverTimestamp() }).catch(() => {});
   },
   async markNotificationRead(id) { await db.collection('notifications').doc(id).update({ read: true }); },
   async markAllNotificationsRead() { const b = db.batch(); (state.notifications || []).filter(n => !n.read).forEach(n => b.update(db.collection('notifications').doc(n.id), { read: true })); await b.commit(); },
-  async registerPushToken(token) { await db.collection('userProfiles').doc(state.user.uid).set({ fcmTokens: FV.arrayUnion(token) }, { merge: true }); },
+  async registerPushToken(token) { await db.collection('pushTokens').doc(state.user.uid).set({ tokens: FV.arrayUnion(token) }, { merge: true }); },
   async setPresence(p) { await db.collection('presence').doc(state.user.uid).set({ ...p, uid: state.user.uid, at: FV.serverTimestamp() }, { merge: true }); },
   clearPresence() { try { db.collection('presence').doc(state.user.uid).delete(); } catch { /* ignore */ } },
   async saveTaskTemplate(tpl) { await db.collection('taskTemplates').doc(tpl.id).set({ ...tpl, createdAt: FV.serverTimestamp() }); },
   async deleteTaskTemplate(id) { await db.collection('taskTemplates').doc(id).delete(); },
-  async setShare(token, snap) { await db.collection('shares').doc(token).set({ ...snap, createdAt: FV.serverTimestamp() }, { merge: true }); },
+  async setShare(token, snap) { await db.collection('shares').doc(token).set({ ...snap, createdAt: FV.serverTimestamp() }); },
   async deleteShare(token) { await db.collection('shares').doc(token).delete(); },
   async updateUserProfile(uidX, patch) { await db.collection('userProfiles').doc(uidX).set(patch, { merge: true }); fb.log('update', 'user', uidX, patch); usersSig = ''; await fb.loadUsers(); },
   async uploadBackup(json, name) {
@@ -250,7 +281,7 @@ const fb = {
   },
   async reportError(entry) { await db.collection('clientErrors').add({ ...entry, createdAt: FV.serverTimestamp() }); },
   async loadClientErrors() {
-    try { const s = await db.collection('clientErrors').orderBy('createdAt', 'desc').limit(40).get(); return s.docs.map(x => ({ id: x.id, ...x.data() })); } catch (e) { console.warn('clientErrors', e); return []; }
+    try { const s = await db.collection('clientErrors').orderBy('createdAt', 'desc').limit(40).get(); return s.docs.map(x => ({ ...x.data(), id: x.id })); } catch (e) { console.warn('clientErrors', e); return []; }
   },
   async listBackups() {
     if (!storage) { try { await ensureStorage(); storage = window.firebase.storage(); } catch { return []; } }
@@ -295,7 +326,7 @@ const fb = {
   },
   // ----- Odoo-like: تعليقات، مرفقات، إنشاء من قالب، إنشاء مهام دفعة -----
   async loadMessages(taskId) {
-    try { const s = await db.collection('tasks').doc(taskId).collection('messages').orderBy('createdAt', 'asc').limit(200).get(); return s.docs.map(d => ({ id: d.id, ...d.data() })); }
+    try { const s = await db.collection('tasks').doc(taskId).collection('messages').orderBy('createdAt', 'asc').limit(200).get(); return s.docs.map(d => ({ ...d.data(), id: d.id })); }
     catch (e) { console.warn('messages', e); return []; }
   },
   async addMessage(taskId, msg) {
@@ -305,7 +336,7 @@ const fb = {
     const t = state.tasks.find(x => x.id === taskId);
     if (t && msg.type === 'comment') {
       const to = new Set([...(t.assignedUserIds || []), t.assignedToUid, t.createdBy, ...(msg.mentions || [])].filter(x => x && x !== u.uid));
-      fb.mail(state.users.filter(x => to.has(x.uid)).map(x => x.email), `تعليق جديد على «${t.name}»`, `<p><strong>${doc.name || doc.email}</strong>: ${msg.text}</p>`);
+      fb.mail(state.users.filter(x => to.has(x.uid)).map(x => x.email), `تعليق جديد على «${t.name}»`, `<p><strong>${esc(doc.name || doc.email)}</strong>: ${esc(msg.text)}</p>`);
       fb.pushNotifications(notifPayloads('comment', { task: t, mentions: msg.mentions || [], text: msg.text }));
     }
     return { ...doc, createdAt: Date.now() };
@@ -345,15 +376,13 @@ const fb = {
   log(actionType, entityType, entityId, payload) {
     try {
       const u = state.user;
-      const base = { actionType, entityType, entityId, payload: payload || {}, actorUid: u ? u.uid : null, actorEmail: u ? u.email : '', createdAt: FV.serverTimestamp() };
+      const base = { actionType, entityType, entityId, payload: slim(payload), actorUid: u ? u.uid : null, actorEmail: u ? u.email : '', createdAt: FV.serverTimestamp() };
       db.collection('activity').add(base).catch(() => {});
-      if (entityType === 'goal') db.collection('goals').doc(entityId).collection('activity').add(base).catch(() => {});
-      if (entityType === 'task') db.collection('tasks').doc(entityId).collection('activity').add(base).catch(() => {});
     } catch { /* ignore */ }
   },
   mail(emails, subject, html) {
     const list = (emails || []).filter(Boolean).slice(0, 100);
-    for (const to of list) db.collection('mail').add({ to, message: { subject, html: `<div style="font-family:Tahoma,Arial,sans-serif;direction:rtl">${html}</div>` } }).catch(() => {});
+    for (const to of list) db.collection('mail').add({ to, by: state.user.uid, toUid: (state.users.find(x => x.email === to) || (to === state.user.email ? { uid: state.user.uid } : {})).uid || null, message: { subject, html: `<div style="font-family:Tahoma,Arial,sans-serif;direction:rtl">${html}</div>` } }).catch(() => {});
   },
   mailGoalUsers(uids, subject, html) {
     const emails = state.users.filter(x => uids.includes(x.uid) && x.uid !== state.user.uid).map(x => x.email);
@@ -361,6 +390,11 @@ const fb = {
   },
 };
 
+/** السجل محتاج الاسم والتغييرات البسيطة بس، مش نسخة من كل قوائم المهمة */
+function slim(p) { const o = {}; for (const [k, v] of Object.entries(p || {})) if (v === null || ['string', 'number', 'boolean'].includes(typeof v)) o[k] = typeof v === 'string' ? v.slice(0, 200) : v; return o; }
+/** Firestore يرفض أكتر من 500 عملية في الدفعة الواحدة */
+async function commitAll(ops) { for (let i = 0; i < ops.length; i += 400) { const b = db.batch(); ops.slice(i, i + 400).forEach(fn => fn(b)); await b.commit(); } }
+function setPending(n) { if (n !== state.pending) { state.pending = n; notify('pending'); } }
 function detach() { unsub.forEach(fn => { try { fn(); } catch { /* ignore */ } }); unsub = []; }
 function attach() { adapter.attach(); }
 
@@ -413,6 +447,8 @@ const demo = {
     tasks.push({ id: 'tp2', goalId: 'g5', name: 'بناء MVP', dueDate: d(30), startDate: d(7), completed: false, completedAt: null, priority: 'high', createdBy: me, createdByEmail: 'me@demo.app', assignedToUid: null, assignedToEmail: null, createdAt: now, updatedAt: now, stageId: 'build', order: 1, blockedBy: ['tp1'] });
     tasks.push({ id: 'tp3', goalId: 'g5', name: 'حملة الإطلاق', dueDate: d(45), startDate: d(30), completed: false, completedAt: null, priority: 'medium', createdBy: me, createdByEmail: 'me@demo.app', assignedToUid: null, assignedToEmail: null, createdAt: now, updatedAt: now, stageId: 'launch', order: 2, tags: ['tg9'] });
     const users = [{ uid: me, email: 'me@demo.app', role: 'admin', displayName: 'أنا (تجريبي)', personalStages: null, personalStageMap: { t3: 'today', t4: 'week', t6: 'today' }, savedFilters: [{ id: 'sf1', name: 'عاجل ومتأخر', filters: { priority: 'high', status: 'open', group: 'due' } }], hourlyRate: 150, weeklyCapacity: 40, lastSeen: now }, { uid: other, email: 'sara@demo.app', role: 'user', displayName: 'سارة', hourlyRate: 120, weeklyCapacity: 30, lastSeen: now - 3 * 60000 }, { uid: 'demo-omar', email: 'omar@demo.app', role: 'user', displayName: 'عمر', hourlyRate: 100, weeklyCapacity: 40, lastSeen: now - 2 * 86400000 }];
+    goals.push({ id: 'g6', name: 'قراءة 20 صفحة', startDate: d(-21), endDate: d(70), note: '', category: 'personal', priority: 'medium', color: '#7c3aed', createdBy: me, createdByEmail: 'me@demo.app', createdAt: now - 21 * 86400000, updatedAt: now, assignedUserIds: [me], visibility: 'private', visibilityMode: 'private', blockedUserIds: [], archived: false, habit: { per: 'day', target: 1 }, habitLog: Object.fromEntries([1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13, 15, 16, 17, 19, 20].map(n => [d(-n), 1])) });
+    goals.push({ id: 'g7', name: 'جري', startDate: d(-28), endDate: d(60), note: '', category: 'health', priority: 'medium', color: '#0891b2', createdBy: me, createdByEmail: 'me@demo.app', createdAt: now - 28 * 86400000, updatedAt: now, assignedUserIds: [me], visibility: 'private', visibilityMode: 'private', blockedUserIds: [], archived: false, habit: { per: 'week', target: 3 }, habitLog: Object.fromEntries([1, 3, 6, 8, 10, 13, 16, 18, 20, 24].map(n => [d(-n), 1])) });
     goals[2].budget = 5000; goals[0].budget = 3000;
     goals[0].stages[1].autoAssign = other; goals[0].stages[2].limit = 2;
     const activity = [];
@@ -443,6 +479,7 @@ const demo = {
   async registerPushToken() {}, async setPresence() {}, clearPresence() {},
   async saveTaskTemplate(tpl) { demo.data.taskTemplates.unshift(tpl); state.taskTemplates = [...demo.data.taskTemplates]; demo.save(); notify('templates'); },
   async deleteTaskTemplate(id) { demo.data.taskTemplates = demo.data.taskTemplates.filter(t => t.id !== id); state.taskTemplates = [...demo.data.taskTemplates]; demo.save(); notify('templates'); },
+  async logHabit(goalId, iso, count) { const g = demo.data.goals.find(x => x.id === goalId); if (!g) return; g.habitLog = { ...(g.habitLog || {}) }; if (count > 0) g.habitLog[iso] = count; else delete g.habitLog[iso]; g.updatedAt = Date.now(); demo.save(); demo.refresh(); },
   async setShare() { throw new Error('demo'); }, async deleteShare() {},
   async updateUserProfile(uidX, patch) { const u = demo.data.users.find(x => x.uid === uidX); if (u) Object.assign(u, patch); state.users = [...demo.data.users]; if (uidX === state.user.uid) state.profile = u; demo.save(); notify('users'); },
   mail(emails, subject, html) { demo.data.mailOutbox.push({ to: emails, subject, html, at: Date.now() }); demo.data.mailOutbox = demo.data.mailOutbox.slice(-20); demo.save(); },

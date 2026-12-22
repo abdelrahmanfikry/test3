@@ -1,5 +1,5 @@
 // لوحة كانبان عامة (على طريقة Odoo): أعمدة قابلة للطيّ، حدود، سحب بين الأعمدة، إضافة سريعة في العمود.
-import { esc } from './utils.js';
+import { esc, isoDate } from './utils.js';
 
 /**
  * opts: { columns:[{id,name,color,fold,done,limit}], items, colOf(item)->id, card(item)->html,
@@ -17,8 +17,8 @@ export function renderKanban(container, opts) {
     const over = col.limit && items.length > col.limit;
     // شريط تقدّم العمود كما في Odoo: منجز (أخضر) / متأخر (أحمر) / أولوية عالية (أصفر) / الباقي
     const n = Math.max(1, items.length);
-    const seg = { done: items.filter(i => i.completed).length, late: items.filter(i => !i.completed && i.dueDate && i.dueDate < new Date().toISOString().slice(0, 10)).length };
-    seg.high = items.filter(i => !i.completed && i.priority === 'high' && !(i.dueDate && i.dueDate < new Date().toISOString().slice(0, 10))).length;
+    const seg = { done: items.filter(i => i.completed).length, late: items.filter(i => !i.completed && i.dueDate && i.dueDate < isoDate()).length };
+    seg.high = items.filter(i => !i.completed && i.priority === 'high' && !(i.dueDate && i.dueDate < isoDate())).length;
     const bar = items.length ? `<div class="kcol-bar" title="منجز ${seg.done} · متأخر ${seg.late} · عالي ${seg.high}"><i class="done" style="width:${(seg.done / n) * 100}%"></i><i class="late" style="width:${(seg.late / n) * 100}%"></i><i class="high" style="width:${(seg.high / n) * 100}%"></i></div>` : '';
     return `<section class="kcol ${isFold ? 'folded' : ''} ${col.done ? 'done' : ''}" data-col="${col.id}" style="--kc:${col.color || '#64748b'}">
       <header class="kcol-head">

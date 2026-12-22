@@ -26,7 +26,8 @@ export function openModal(id) {
   m.hidden = false;
   document.body.classList.add('modal-open');
   const f = m.querySelector('input:not([type=hidden]):not([type=checkbox]), select, textarea, button.btn-primary');
-  if (f) setTimeout(() => f.focus(), 30);
+  const sheet = m.querySelector('.modal'); if (sheet) sheet.scrollTop = 0; // تفتح من أولها حتى لو الزرار الأساسي في آخرها
+  if (f) setTimeout(() => f.focus({ preventScroll: true }), 30);
   m.onkeydown = (e) => {
     if (e.key !== 'Tab') return;
     const els = [...m.querySelectorAll('input, select, textarea, button, a[href]')].filter(x => !x.disabled && !x.hidden && x.offsetParent !== null);
