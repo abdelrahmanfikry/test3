@@ -1311,7 +1311,7 @@
                     unsubGoals = db.collection('goals')
                         .orderBy('createdAt', 'desc')
                         .onSnapshot(function(snap){
-                            goals = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                            goals = snap.docs.map(d => ({ ...d.data(), id: d.id }));
                             renderGoals();
                             updateGoalFilter();
                             attachTasksListener();
@@ -1340,7 +1340,7 @@
                         .onSnapshot(function(snap){
                             assignedMap = {};
                             snap.forEach(function(doc){
-                                assignedMap[doc.id] = { id: doc.id, ...doc.data() };
+                                assignedMap[doc.id] = { ...doc.data(), id: doc.id };
                             });
                             recomputeGoals();
                         }, function(err){ console.error('goals listener (assigned)', err); });
@@ -1349,7 +1349,7 @@
                         .onSnapshot(function(snap){
                             publicMap = {};
                             snap.forEach(function(doc){
-                                publicMap[doc.id] = { id: doc.id, ...doc.data() };
+                                publicMap[doc.id] = { ...doc.data(), id: doc.id };
                             });
                             recomputeGoals();
                         }, function(err){ console.error('goals listener (public)', err); });
@@ -1364,7 +1364,7 @@
                     unsubTasks = db.collection('tasks')
                         .orderBy('createdAt', 'desc')
                         .onSnapshot(function(snap){
-                            tasks = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                            tasks = snap.docs.map(d => ({ ...d.data(), id: d.id }));
                             renderTasks();
                             updateStats();
                         }, function(err){ console.error('tasks listener', err); });
@@ -1373,7 +1373,7 @@
                         .orderBy('createdAt', 'desc')
                         .onSnapshot(function(snap){
                             const goalIds = new Set(goals.map(g => g.id));
-                            tasks = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(t => goalIds.has(t.goalId));
+                            tasks = snap.docs.map(d => ({ ...d.data(), id: d.id })).filter(t => goalIds.has(t.goalId));
                             renderTasks();
                             updateStats();
                         }, function(err){ console.error('tasks listener', err); });
@@ -1631,7 +1631,7 @@
                         const html = `
                             <div style="font-family:Tahoma,Arial,sans-serif">
                                 <h3>تم إنشاء هدف جديد</h3>
-                                <p>الاسم: <strong>${goalName}</strong></p>
+                                <p>الاسم: <strong>${escHtml(goalName)}</strong></p>
                                 <p>البداية: ${formatDate(newGoal.startDate)} - النهاية: ${formatDate(newGoal.endDate)}</p>
                             </div>`;
                         sendEmails(recipients, 'هدف جديد تم إنشاؤه', html);
@@ -1682,7 +1682,7 @@
                         const html = `
                             <div style="font-family:Tahoma,Arial,sans-serif">
                                 <h3>مهمة جديدة</h3>
-                                <p>الاسم: <strong>${taskName}</strong></p>
+                                <p>الاسم: <strong>${escHtml(taskName)}</strong></p>
                                 ${newTask.dueDate ? `<p>الموعد: ${formatDate(newTask.dueDate)}</p>` : ''}
                             </div>`;
                         if (newTask.assignedToEmail) {
@@ -1738,6 +1738,7 @@
             });
             
             // عرض الأهداف
+            function escHtml(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
             function renderGoals() {
                 goalsContainer.innerHTML = '';
                 
@@ -1752,17 +1753,17 @@
                     goalCard.dataset.goalId = goal.id;
                     
                     const daysLeft = calculateDaysLeft(goal.endDate);
-                    const progressPercentage = goal.progress || 0;
+                    const progressPercentage = Math.max(0, Math.min(100, Number(goal.progress) || 0));
                     
                     goalCard.innerHTML = `
-                        <h3>${goal.name}</h3>
+                        <h3>${escHtml(goal.name)}</h3>
                         <div class="goal-dates">
                             <span>بداية: ${formatDate(goal.startDate)}</span>
                             <span>نهاية: ${formatDate(goal.endDate)}</span>
                         </div>
-                        ${goal.note ? `<div class="goal-note">${goal.note}</div>` : ''}
+                        ${goal.note ? `<div class="goal-note">${escHtml(goal.note)}</div>` : ''}
                         <div class="goal-note" style="display:none" data-details="true">
-                            <div>أنشئ بواسطة: ${goal.createdByEmail || 'غير معروف'}</div>
+                            <div>أنشئ بواسطة: ${escHtml(goal.createdByEmail || 'غير معروف')}</div>
                             <div>تاريخ الإنشاء: ${goal.createdAt && goal.createdAt.toDate ? formatDateTime(goal.createdAt.toDate()) : '-'}</div>
                             <div>آخر تحديث: ${goal.updatedAt && goal.updatedAt.toDate ? formatDateTime(goal.updatedAt.toDate()) : '-'}</div>
                             <div>الرؤية: ${goal.visibility === 'public' ? 'عام' : 'خاص'}</div>
@@ -1777,22 +1778,22 @@
                             </div>
                         </div>
                         <div class="goal-actions">
-                            <button class="action-btn add-task-btn" data-goal-id="${goal.id}">
+                            <button class="action-btn add-task-btn" data-goal-id="${escHtml(goal.id)}">
                                 <i class="fas fa-plus"></i> إضافة مهمة
                             </button>
-                            <button class="action-btn view-details-btn" data-goal-id="${goal.id}">
+                            <button class="action-btn view-details-btn" data-goal-id="${escHtml(goal.id)}">
                                 <i class="fas fa-info-circle"></i> تفاصيل
                             </button>
-                            <button class="action-btn view-tasks-btn" data-goal-id="${goal.id}">
+                            <button class="action-btn view-tasks-btn" data-goal-id="${escHtml(goal.id)}">
                                 <i class="fas fa-tasks"></i> عرض المهام
                             </button>
-                            <button class="action-btn edit-goal-btn" data-goal-id="${goal.id}">
+                            <button class="action-btn edit-goal-btn" data-goal-id="${escHtml(goal.id)}">
                                 <i class="fas fa-edit"></i> تعديل
                             </button>
-                            <button class="action-btn delete-goal-btn" data-goal-id="${goal.id}">
+                            <button class="action-btn delete-goal-btn" data-goal-id="${escHtml(goal.id)}">
                                 <i class="fas fa-trash"></i> حذف
                             </button>
-                            ${window.isAdmin ? `<button class="action-btn access-goal-btn" data-goal-id="${goal.id}"><i class="fas fa-user-shield"></i> إدارة الوصول</button>` : ''}
+                            ${window.isAdmin ? `<button class="action-btn access-goal-btn" data-goal-id="${escHtml(goal.id)}"><i class="fas fa-user-shield"></i> إدارة الوصول</button>` : ''}
                         </div>
                         ${daysLeft <= 3 ? `<div class="urgent-badge">موعد قريب!</div>` : ''}
                     `;
@@ -2155,25 +2156,25 @@
                     taskItem.innerHTML = `
                         <span class="drag-handle" title="سحب"><i class="fas fa-grip-lines"></i></span>
                         <input type="checkbox" class="todo-checkbox" ${task.completed ? 'checked' : ''}>
-                        <span class="todo-text ${task.completed ? 'completed' : ''}">${task.name}</span>
+                        <span class="todo-text ${task.completed ? 'completed' : ''}">${escHtml(task.name)}</span>
                         ${task.dueDate ? `<span class="todo-due-date">${formatDate(task.dueDate)}</span>` : ''}
                         <div class="todo-actions">
-                            <button class="edit-task-btn" data-task-id="${task.id}">
+                            <button class="edit-task-btn" data-task-id="${escHtml(task.id)}">
                                 <i class="fas fa-edit"></i>
                             </button>
-                            <button class="delete-task-btn" data-task-id="${task.id}">
+                            <button class="delete-task-btn" data-task-id="${escHtml(task.id)}">
                                 <i class="fas fa-trash"></i>
                             </button>
                         </div>
-                        <span class="goal-badge">${goalName}</span>
-                        ${task.assignedToEmail ? `<span class="goal-badge" title="المكلّف">${task.assignedToEmail}</span>` : ''}
+                        <span class="goal-badge">${escHtml(goalName)}</span>
+                        ${task.assignedToEmail ? `<span class="goal-badge" title="المكلّف">${escHtml(task.assignedToEmail)}</span>` : ''}
                         <div class="goal-note" style="display:none" data-task-details="true">
-                            <div>أنشئ بواسطة: ${task.createdByEmail || 'غير معروف'}</div>
+                            <div>أنشئ بواسطة: ${escHtml(task.createdByEmail || 'غير معروف')}</div>
                             <div>تاريخ الإنشاء: ${task.createdAt && task.createdAt.toDate ? formatDateTime(task.createdAt.toDate()) : '-'}</div>
                             <div>آخر تحديث: ${task.updatedAt && task.updatedAt.toDate ? formatDateTime(task.updatedAt.toDate()) : '-'}</div>
-                            ${task.assignedToEmail ? `<div>مكلّف إلى: ${task.assignedToEmail}</div>` : ''}
+                            ${task.assignedToEmail ? `<div>مكلّف إلى: ${escHtml(task.assignedToEmail)}</div>` : ''}
                         </div>
-                        <button class="action-btn" style="margin-right:8px" data-toggle-task-details="${task.id}">
+                        <button class="action-btn" style="margin-right:8px" data-toggle-task-details="${escHtml(task.id)}">
                             <i class="fas fa-info-circle"></i> تفاصيل
                         </button>
                     `;
@@ -2217,7 +2218,7 @@
                                         const html = `
                                             <div style="font-family:Tahoma,Arial,sans-serif">
                                                 <h3>تم إنجاز مهمة</h3>
-                                                <p>الاسم: <strong>${task.name}</strong></p>
+                                                <p>الاسم: <strong>${escHtml(task.name)}</strong></p>
                                                 ${task.dueDate ? `<p>الموعد: ${formatDate(task.dueDate)}</p>` : ''}
                                             </div>`;
                                         sendEmails(recipients, 'تم إنجاز مهمة', html);
@@ -2320,7 +2321,7 @@
                 celebrationDiv.innerHTML = `
                     <div class="celebration-content">
                         <h2>تهانينا! 🎉</h2>
-                        <p>لقد أكملت هدفك "${goalName}" بنجاح!</p>
+                        <p>لقد أكملت هدفك "${escHtml(goalName)}" بنجاح!</p>
                         <p>استمر في التقدم ولا تتوقف!</p>
                         <button class="btn-primary" id="closeCelebrationBtn">متابعة</button>
                     </div>
